@@ -30,7 +30,10 @@ public static class ConfigStore
             {
                 var cfg = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(path), JsonOpts);
                 if (cfg is not null)
+                {
+                    Normalize(cfg);
                     return cfg;
+                }
             }
         }
         catch
@@ -43,10 +46,18 @@ public static class ConfigStore
     /// <summary>Atomically writes config to <paramref name="path"/> (or the default).</summary>
     public static void Save(AppConfig config, string? path = null)
     {
+        Normalize(config);
         path ??= DefaultPath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var tmp = path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(config, JsonOpts));
         File.Move(tmp, path, overwrite: true);
+    }
+
+    private static void Normalize(AppConfig config)
+    {
+        config.Settings ??= new AppSettings();
+        config.Settings.Formats ??= new AcceptedFormats();
+        config.Settings.Formats.Urf = true;
     }
 }

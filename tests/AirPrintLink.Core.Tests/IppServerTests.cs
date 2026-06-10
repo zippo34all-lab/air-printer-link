@@ -13,10 +13,11 @@ namespace AirPrintLink.Core.Tests;
 
 public class IppServerTests
 {
-    private static byte[] BuildRequest(IppOperation op, (IppTag tag, string name, string val)[] opAttrs, byte[]? doc = null, int requestId = 1)
+    private static byte[] BuildRequest(IppOperation op, (IppTag tag, string name, object val)[] opAttrs, byte[]? doc = null, int requestId = 1)
     {
         using var ms = new MemoryStream();
         void U16(int v) { Span<byte> b = stackalloc byte[2]; BinaryPrimitives.WriteUInt16BigEndian(b, (ushort)v); ms.Write(b); }
+        void I32(int v) { Span<byte> b = stackalloc byte[4]; BinaryPrimitives.WriteInt32BigEndian(b, v); ms.Write(b); }
 
         ms.WriteByte(2); ms.WriteByte(0);
         Span<byte> o = stackalloc byte[2]; BinaryPrimitives.WriteInt16BigEndian(o, (short)op); ms.Write(o);
@@ -27,23 +28,39 @@ public class IppServerTests
         {
             ms.WriteByte((byte)tag);
             var n = Encoding.UTF8.GetBytes(name); U16(n.Length); ms.Write(n);
-            var v = Encoding.UTF8.GetBytes(val); U16(v.Length); ms.Write(v);
+            if (val is int i && tag is IppTag.Integer or IppTag.Enum)
+            {
+                U16(4);
+                I32(i);
+            }
+            else if (val is bool b && tag == IppTag.Boolean)
+            {
+                U16(1);
+                ms.WriteByte(b ? (byte)1 : (byte)0);
+            }
+            else
+            {
+                var v = Encoding.UTF8.GetBytes(val.ToString() ?? "");
+                U16(v.Length);
+                ms.Write(v);
+            }
         }
         ms.WriteByte((byte)IppTag.EndOfAttributes);
         if (doc is not null) ms.Write(doc);
         return ms.ToArray();
     }
 
-    private static (IppServer server, JobStore jobs) NewServer()
+    private static (IppServer server, JobStore jobs) NewServer(AppSettings? settings = null)
     {
-        var settings = new AppSettings { Port = 6310 };
+        settings ??= new AppSettings { Port = 6310 };
+        settings.Port = 6310;
         var registry = new PrinterRegistry(new[] { DemoData.DemoPrinter() });
         var jobs = new JobStore(new NullPrintProcessor(),
             Path.Combine(Path.GetTempPath(), "aplink_jobs_" + Guid.NewGuid().ToString("N")));
         return (new IppServer(settings, registry, jobs), jobs);
     }
 
-    private static readonly (IppTag, string, string)[] BaseOpAttrs =
+    private static readonly (IppTag, string, object)[] BaseOpAttrs =
     {
         (IppTag.Charset, "attributes-charset", "utf-8"),
         (IppTag.NaturalLanguage, "attributes-natural-language", "en"),
@@ -62,9 +79,33 @@ public class IppServerTests
         var formats = resp.Find("document-format-supported")!.AsStrings.ToList();
         Assert.Contains("application/pdf", formats);
         Assert.Contains("image/urf", formats);
+        Assert.Contains("image/jpeg", formats);
+        Assert.DoesNotContain("image/pwg-raster", formats);
         Assert.Equal(true, resp.Find("printer-is-accepting-jobs")!.First);
         Assert.False(string.IsNullOrEmpty(resp.Find("printer-uuid")!.AsString));
         Assert.NotNull(resp.Find("urf-supported"));
+    }
+
+    [Fact]
+    public async Task GetPrinterAttributes_Reflects_Format_Settings_Keeping_Urf()
+    {
+        var settings = new AppSettings { Port = 6310 };
+        settings.Formats.Pdf = false;
+        settings.Formats.Urf = false;
+        settings.Formats.Jpeg = false;
+        settings.Formats.Png = true;
+        var (server, _) = NewServer(settings);
+        var req = BuildRequest(IppOperation.GetPrinterAttributes, BaseOpAttrs);
+
+        var resp = IppReader.Parse(await server.HandleAsync("ipp/print", req, "host", default), out _);
+        var formats = resp.Find("document-format-supported")!.AsStrings.ToList();
+
+        Assert.Equal((int)IppStatus.SuccessfulOk, (int)resp.Operation);
+        Assert.DoesNotContain("application/pdf", formats);
+        Assert.Contains("image/urf", formats);
+        Assert.DoesNotContain("image/jpeg", formats);
+        Assert.Contains("image/png", formats);
+        Assert.Equal("image/urf", resp.Find("document-format-default")!.AsString);
     }
 
     [Fact]
@@ -88,6 +129,48 @@ public class IppServerTests
         Assert.Equal(JobState.Done, job.State);
         Assert.Equal("Contract.pdf", job.Name);
         Assert.Equal("pdf", job.Type);
+    }
+
+    [Fact]
+    public async Task PrintJob_Disabled_Format_Returns_NotSupported_And_DoesNotCreateJob()
+    {
+        var settings = new AppSettings { Port = 6310 };
+        settings.Formats.Pdf = false;
+        var (server, jobs) = NewServer(settings);
+        var pdf = Encoding.ASCII.GetBytes("%PDF-1.4\nfake pdf body");
+        var req = BuildRequest(IppOperation.PrintJob, BaseOpAttrs
+            .Append((IppTag.MimeMediaType, "document-format", "application/pdf"))
+            .Append((IppTag.NameWithoutLanguage, "job-name", "Blocked.pdf"))
+            .ToArray(), pdf);
+
+        var resp = IppReader.Parse(await server.HandleAsync("ipp/print", req, "host", default), out _);
+
+        Assert.Equal((int)IppStatus.ClientErrorDocumentFormatNotSupported, (int)resp.Operation);
+        Assert.Empty(jobs.List());
+    }
+
+    [Fact]
+    public async Task SendDocument_Disabled_Format_Fails_ExistingJob()
+    {
+        var settings = new AppSettings { Port = 6310 };
+        settings.Formats.Pdf = false;
+        var (server, jobs) = NewServer(settings);
+        var createReq = BuildRequest(IppOperation.CreateJob, BaseOpAttrs
+            .Append((IppTag.NameWithoutLanguage, "job-name", "Held.pdf"))
+            .ToArray());
+        var createResp = IppReader.Parse(await server.HandleAsync("ipp/print", createReq, "host", default), out _);
+        var jobId = createResp.Find("job-id")!.AsInt!.Value;
+
+        var sendReq = BuildRequest(IppOperation.SendDocument, BaseOpAttrs
+            .Append((IppTag.Integer, "job-id", jobId))
+            .Append((IppTag.MimeMediaType, "document-format", "application/pdf"))
+            .ToArray(), Encoding.ASCII.GetBytes("%PDF-1.4\nfake pdf body"));
+        var sendResp = IppReader.Parse(await server.HandleAsync("ipp/print", sendReq, "host", default), out _);
+
+        Assert.Equal((int)IppStatus.ClientErrorDocumentFormatNotSupported, (int)sendResp.Operation);
+        var job = jobs.Get(jobId)!;
+        Assert.Equal(JobState.Failed, job.State);
+        Assert.Contains("application/pdf", job.Error ?? "");
     }
 
     [Fact]

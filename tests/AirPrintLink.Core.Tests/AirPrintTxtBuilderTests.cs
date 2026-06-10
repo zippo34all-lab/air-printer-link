@@ -47,6 +47,23 @@ public class AirPrintTxtBuilderTests
     }
 
     [Fact]
+    public void Pdl_Reflects_Settings_And_Keeps_Urf()
+    {
+        var settings = new AppSettings();
+        settings.Formats.Pdf = false;
+        settings.Formats.Urf = false;
+        settings.Formats.Jpeg = false;
+        settings.Formats.Png = true;
+
+        var pdl = Get(AirPrintTxtBuilder.Build(Sample(), settings), "pdl");
+
+        Assert.DoesNotContain("application/pdf", pdl);
+        Assert.Contains("image/urf", pdl);
+        Assert.DoesNotContain("image/jpeg", pdl);
+        Assert.Contains("image/png", pdl);
+    }
+
+    [Fact]
     public void Ty_Falls_Back_To_Name_When_ShareName_Empty()
     {
         var p = Sample();

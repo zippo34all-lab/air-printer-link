@@ -11,6 +11,7 @@ public sealed class UiJob
     public int Pages { get; set; }
     public string State { get; set; } = "pend";
     public int Progress { get; set; }
+    public string Error { get; set; } = "";
     public string Time { get; set; } = "";
 }
 

@@ -39,7 +39,7 @@ public sealed class MdnsHostedService : IHostedService
         var ads = printers.Select(p => new AdvertisedPrinter(
             InstanceName: string.IsNullOrWhiteSpace(p.ShareName) ? p.Name : p.ShareName,
             Port: _settings.Port,
-            Txt: AirPrintTxtBuilder.Build(p, host: null, port: _settings.Port))).ToList();
+            Txt: AirPrintTxtBuilder.Build(p, _settings, host: null, port: _settings.Port))).ToList();
 
         await _advertiser!.AdvertiseAsync(ads, ct);
         _log.LogInformation("[mDNS] advertising {Count} printer(s) on port {Port} via {Mechanism}",

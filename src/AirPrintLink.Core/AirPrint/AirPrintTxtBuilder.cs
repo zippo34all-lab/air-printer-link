@@ -10,16 +10,19 @@ namespace AirPrintLink.Core.AirPrint;
 /// </summary>
 public static class AirPrintTxtBuilder
 {
-    /// <summary>Supported page-description languages advertised to iOS.</summary>
-    public const string Pdl = "application/pdf,image/urf,image/jpeg";
-
     /// <summary>URF (Apple Raster) capability string. Must be non-empty.</summary>
     public const string Urf = "V1.4,CP1,PQ4,RS300-600,SRGB24,W8,DM1,IS1";
 
-    public static IReadOnlyList<KeyValuePair<string, string>> Build(PrinterShare p, string? host = null, int port = 631)
+    public static IReadOnlyList<KeyValuePair<string, string>> Build(
+        PrinterShare p,
+        AppSettings? settings = null,
+        string? host = null,
+        int port = 631)
     {
+        settings ??= new AppSettings();
         var ty = string.IsNullOrWhiteSpace(p.ShareName) ? p.Name : p.ShareName;
         var rp = string.IsNullOrWhiteSpace(p.Rp) ? "ipp/print" : p.Rp;
+        var pdl = string.Join(",", DocumentFormatPolicy.Advertised(settings));
 
         var txt = new List<KeyValuePair<string, string>>
         {
@@ -28,7 +31,7 @@ public static class AirPrintTxtBuilder
             Kv("rp", rp),
             Kv("ty", ty),
             Kv("note", p.Location ?? ""),
-            Kv("pdl", Pdl),
+            Kv("pdl", pdl),
             Kv("URF", Urf),
             Kv("Color", p is { Color: true, ColorCapable: true } ? "T" : "F"),
             Kv("Duplex", p is { Duplex: true, DuplexCapable: true } ? "T" : "F"),

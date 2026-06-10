@@ -1,16 +1,27 @@
 /* views.jsx — AirPrint Link screens (adapted from the design; live data via window.bridge) */
 
 /* ---------------- helpers ---------------- */
-const txtRecords = (p) => ([
+const VIEW_DEFAULT_FORMATS = { pdf: true, urf: true, jpeg: true, png: true };
+const pdlFromSettings = (settings) => {
+  const f = { ...VIEW_DEFAULT_FORMATS, ...((settings && settings.formats) || {}), urf: true };
+  const formats = [];
+  if (f.pdf) formats.push("application/pdf");
+  formats.push("image/urf");
+  if (f.jpeg) formats.push("image/jpeg");
+  if (f.png) formats.push("image/png");
+  return formats.join(",");
+};
+
+const txtRecords = (p, settings) => ([
   ["txtvers", "1"], ["qtotal", "1"], ["rp", p.rp], ["ty", p.shareName || p.name],
-  ["note", p.location || "—"], ["pdl", "application/pdf,image/urf,image/jpeg"],
+  ["note", p.location || "—"], ["pdl", pdlFromSettings(settings)],
   ["URF", "V1.4,CP1,PQ4,RS300-600,SRGB24,W8,DM1,IS1"],
   ["Color", (p.color && p.colorCapable) ? "T" : "F"], ["Duplex", (p.duplex && p.duplexCapable) ? "T" : "F"],
   ["Scan", "F"], ["kind", "document"], ["UUID", p.uuid], ["priority", "50"],
 ]);
 
 /* ---------------- Printers ---------------- */
-function PrintersView({ printers, update, refresh }) {
+function PrintersView({ printers, update, refresh, settings }) {
   return (
     <div className="page fade">
       <div className="page-head head-row">
@@ -76,7 +87,7 @@ function PrintersView({ printers, update, refresh }) {
                   <details className="txt-box">
                     <summary><Icon name="caret" className="caret" />Записи AirPrint TXT · <span className="mono">_universal._sub._ipp._tcp</span></summary>
                     <div className="txt-records mono">
-                      {txtRecords(p).map(([k, v], i) => (
+                      {txtRecords(p, settings).map(([k, v], i) => (
                         <div key={i}><span className="k">{k}</span>={v}</div>
                       ))}
                     </div>
@@ -119,7 +130,9 @@ function JobsView({ jobs }) {
             <div className="job-ico"><Icon name={j.type === "photo" ? "photo" : "pdf"} /></div>
             <div className="job-meta">
               <div className="job-name">{j.name}</div>
-              <div className="job-sub">{j.source} · {j.printer} · {j.pages} стр.</div>
+              <div className={"job-sub" + (j.state === "fail" ? " err" : "")}>
+                {j.state === "fail" && j.error ? `Ошибка: ${j.error}` : `${j.source} · ${j.printer} · ${j.pages} стр.`}
+              </div>
             </div>
             <div className="job-right">
               {j.state === "proc"
@@ -198,12 +211,18 @@ function StatusView({ status, toggleRunning }) {
 function SettingsView({ settings, setSettings, theme, setTheme, ver }) {
   const formats = [
     { id: "pdf", label: "application/pdf" },
-    { id: "urf", label: "image/urf" },
+    { id: "urf", label: "image/urf", required: true },
     { id: "jpeg", label: "image/jpeg" },
     { id: "png", label: "image/png" },
   ];
-  const fmts = settings.formats || { pdf: true, urf: true, jpeg: true, png: true };
-  const toggleFmt = (id) => setSettings((s) => ({ ...s, formats: { ...s.formats, [id]: !(s.formats || {})[id] } }));
+  const fmts = { ...VIEW_DEFAULT_FORMATS, ...(settings.formats || {}), urf: true };
+  const toggleFmt = (id) => {
+    if (id === "urf") return;
+    setSettings((s) => {
+      const current = { ...VIEW_DEFAULT_FORMATS, ...(s.formats || {}), urf: true };
+      return { ...s, formats: { ...current, [id]: !current[id], urf: true } };
+    });
+  };
 
   return (
     <div className="page fade">
@@ -235,8 +254,11 @@ function SettingsView({ settings, setSettings, theme, setTheme, ver }) {
       <div className="card">
         <div className="fmt-list">
           {formats.map((f) => (
-            <button key={f.id} className={"fmt" + (fmts[f.id] ? " on" : "")} onClick={() => toggleFmt(f.id)}>
+            <button key={f.id} className={"fmt" + (fmts[f.id] ? " on" : "") + (f.required ? " locked" : "")}
+              disabled={!!f.required} title={f.required ? "Обязательный формат AirPrint" : ""}
+              onClick={() => toggleFmt(f.id)}>
               {fmts[f.id] && <Icon name="check" className="check" />}{f.label}
+              {f.required && <span className="fmt-note">AirPrint</span>}
             </button>
           ))}
         </div>

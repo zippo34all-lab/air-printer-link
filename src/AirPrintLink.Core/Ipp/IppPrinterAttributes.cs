@@ -1,3 +1,4 @@
+using AirPrintLink.Core.AirPrint;
 using AirPrintLink.Core.Models;
 
 namespace AirPrintLink.Core.Ipp;
@@ -19,6 +20,8 @@ public static class IppPrinterAttributes
     {
         var port = settings.Port;
         var name = string.IsNullOrWhiteSpace(p.ShareName) ? p.Name : p.ShareName;
+        var formats = DocumentFormatPolicy.Advertised(settings);
+        var cmd = string.Join(",", formats.Select(DeviceIdCommand).Distinct(StringComparer.OrdinalIgnoreCase));
 
         g.Add(IppTag.Uri, "printer-uri-supported", PrinterUri(p, host, port));
         g.Add(IppTag.Keyword, "uri-authentication-supported", "none");
@@ -27,7 +30,7 @@ public static class IppPrinterAttributes
         g.Add(IppTag.TextWithoutLanguage, "printer-location", p.Location ?? "");
         g.Add(IppTag.TextWithoutLanguage, "printer-info", name);
         g.Add(IppTag.TextWithoutLanguage, "printer-make-and-model", p.Name);
-        g.Add(IppTag.TextWithoutLanguage, "printer-device-id", $"MFG:Air Printer Link;MDL:{p.Name};CMD:PDF,URF,JPEG;");
+        g.Add(IppTag.TextWithoutLanguage, "printer-device-id", $"MFG:Air Printer Link;MDL:{p.Name};CMD:{cmd};");
         g.Add(IppTag.Uri, "printer-more-info", $"http://{host}:{port}/");
         g.Add(IppTag.Uri, "printer-uuid", $"urn:uuid:{p.Uuid}");
         g.Add(new IppAttribute(IppTag.Keyword, "ipp-features-supported", "airprint-1.4"));
@@ -48,9 +51,9 @@ public static class IppPrinterAttributes
         g.Add(IppTag.NaturalLanguage, "natural-language-configured", "en");
         g.Add(new IppAttribute(IppTag.NaturalLanguage, "generated-natural-language-supported", "en"));
 
-        g.Add(IppTag.MimeMediaType, "document-format-default", "application/pdf");
+        g.Add(IppTag.MimeMediaType, "document-format-default", DocumentFormatPolicy.Default(settings));
         g.Add(new IppAttribute(IppTag.MimeMediaType, "document-format-supported",
-            "application/pdf", "image/urf", "image/jpeg", "image/pwg-raster"));
+            formats.Cast<object>().ToArray()));
         g.Add(IppTag.Keyword, "compression-supported", "none");
         g.Add(IppTag.Keyword, "pdl-override-supported", "attempted");
 
@@ -130,9 +133,16 @@ public static class IppPrinterAttributes
             "V1.4", "CP1", "RS300-600", "SRGB24", "W8", "DM1", "IS1", "OB10");
         g.Add(urf);
 
-        g.Add(IppTag.Resolution, "pwg-raster-document-resolution-supported", IppResolution.Dpi(300));
-        g.Add(new IppAttribute(IppTag.Keyword, "pwg-raster-document-type-supported", "srgb_8", "sgray_8"));
         g.Add(new IppAttribute(IppTag.Keyword, "identify-actions-supported", "flash", "sound"));
         g.Add(IppTag.Keyword, "identify-actions-default", "flash");
     }
+
+    private static string DeviceIdCommand(string format) => format switch
+    {
+        DocumentFormatPolicy.Pdf => "PDF",
+        DocumentFormatPolicy.Urf => "URF",
+        DocumentFormatPolicy.Jpeg => "JPEG",
+        DocumentFormatPolicy.Png => "PNG",
+        _ => format,
+    };
 }

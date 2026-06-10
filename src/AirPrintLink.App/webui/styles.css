@@ -389,6 +389,7 @@ body {
 .job-meta { flex: 1; min-width: 0; }
 .job-name { font-size: 13.5px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .job-sub { font-size: 11.5px; color: var(--ink-2); margin-top: 2px; }
+.job-sub.err { color: var(--err); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 52ch; }
 .job-right { text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
 
 .badge {
@@ -465,7 +466,17 @@ body {
 }
 .fmt.on { border-color: color-mix(in oklch, var(--accent) 40%, var(--line)); background: color-mix(in oklch, var(--accent) 10%, var(--surface)); color: var(--accent); }
 [data-theme="dark"] .fmt.on { color: color-mix(in oklch, var(--accent) 72%, #fff); }
+.fmt.locked { cursor: default; opacity: .86; }
+.fmt.locked:disabled { color: var(--accent); }
 .fmt .check { width: 13px; height: 13px; }
+.fmt-note {
+  font-family: "Schibsted Grotesk", system-ui, sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  opacity: .7;
+}
 
 .input-inline {
   font-family: "JetBrains Mono", monospace; font-size: 13px; color: var(--ink);

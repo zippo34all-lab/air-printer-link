@@ -31,6 +31,12 @@ function ResizeEdges() {
   );
 }
 
+const DEFAULT_FORMATS = { pdf: true, urf: true, jpeg: true, png: true };
+const withRequiredFormats = (s) => ({
+  ...s,
+  formats: { ...DEFAULT_FORMATS, ...(s.formats || {}), urf: true },
+});
+
 function App() {
   const [tab, setTab] = useState(localStorage.getItem("apl_tab") || "printers");
   const [printers, setPrinters] = useState([]);
@@ -61,7 +67,7 @@ function App() {
         setPrinters((pl || []).map((p) => ({ ...p, expanded: false })));
         setStatus(st);
         setJobs(jl || []);
-        setSettings((s) => ({ ...s, ...gs, port: String(gs.port), dpi: String(gs.dpi) }));
+        setSettings((s) => withRequiredFormats({ ...s, ...gs, port: String(gs.port), dpi: String(gs.dpi) }));
       } catch (e) { console.error("initial load failed", e); }
     })();
 
@@ -119,13 +125,17 @@ function App() {
   const refresh = () => window.bridge.request("printers.refresh")
     .then((pl) => setPrinters((pl || []).map((p) => ({ ...p, expanded: false })))).catch(() => {});
 
-  const persist = (next) => window.bridge.request("settings.set", {
-    port: parseInt(next.port) || 631, mdns: next.mdns, dpi: parseInt(next.dpi) || 300,
-    autostart: !!next.autostart, theme: next.theme, formats: next.formats,
-  }).catch(() => {});
+  const persist = (next) => {
+    const normalized = withRequiredFormats(next);
+    return window.bridge.request("settings.set", {
+      port: parseInt(normalized.port) || 631, mdns: normalized.mdns, dpi: parseInt(normalized.dpi) || 300,
+      autostart: !!normalized.autostart, theme: normalized.theme, formats: normalized.formats,
+    });
+  };
   const setSettingsFn = (updater) => setSettings((prev) => {
-    const next = typeof updater === "function" ? updater(prev) : updater;
-    persist(next);
+    const raw = typeof updater === "function" ? updater(prev) : updater;
+    const next = withRequiredFormats(raw);
+    persist(next).catch(() => {});
     if (next.autostart !== prev.autostart) window.bridge.win(next.autostart ? "autostart-on" : "autostart-off");
     return next;
   });
@@ -190,7 +200,7 @@ function App() {
             </button>
           </div>
           <div className="content-scroll" key={tab}>
-            {tab === "printers" && <PrintersView printers={printers} update={update} refresh={refresh} />}
+            {tab === "printers" && <PrintersView printers={printers} update={update} refresh={refresh} settings={settings} />}
             {tab === "jobs" && <JobsView jobs={jobs} />}
             {tab === "status" && <StatusView status={status} toggleRunning={toggleRunning} />}
             {tab === "settings" && <SettingsView settings={settings} setSettings={setSettingsFn} theme={theme} setTheme={setTheme} ver={ver} />}

@@ -64,6 +64,7 @@ public enum IppStatus : short
     ClientErrorBadRequest = 0x0400,
     ClientErrorNotFound = 0x0406,
     ClientErrorNotPossible = 0x0407,
+    ClientErrorDocumentFormatNotSupported = 0x040A,
     ServerErrorInternalError = 0x0500,
     ServerErrorOperationNotSupported = 0x0501,
 }

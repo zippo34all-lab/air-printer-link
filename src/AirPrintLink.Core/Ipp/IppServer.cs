@@ -1,3 +1,4 @@
+using AirPrintLink.Core.AirPrint;
 using AirPrintLink.Core.Jobs;
 using AirPrintLink.Core.Models;
 using Microsoft.Extensions.Logging;
@@ -73,6 +74,9 @@ public sealed class IppServer
     private async Task<byte[]> PrintJobAsync(IppRequest req, byte[] body, int docOffset, PrinterShare printer, string host, CancellationToken ct)
     {
         var fmt = req.Find("document-format")?.AsString ?? "application/pdf";
+        if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
+            return RejectUnsupportedFormat(req, fmt);
+
         var job = _jobs.Create(printer, req.Find("job-name")?.AsString ?? "Document", SourceOf(req), TypeOf(fmt));
 
         var doc = body.AsMemory(docOffset);
@@ -104,6 +108,12 @@ public sealed class IppServer
             return Base(req, IppStatus.ClientErrorNotFound).ToBytes();
 
         var fmt = req.Find("document-format")?.AsString ?? "application/pdf";
+        if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
+        {
+            _jobs.Fail(jobId, FormatError(fmt));
+            return RejectUnsupportedFormat(req, fmt);
+        }
+
         var doc = body.AsMemory(docOffset);
         if (doc.Length > 0)
             await _jobs.AddDocumentAsync(jobId, doc, ct);
@@ -162,10 +172,19 @@ public sealed class IppServer
     };
 
     private static string TypeOf(string format) =>
-        format.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ? "photo" : "pdf";
+        DocumentFormatPolicy.Normalize(format).StartsWith("image/", StringComparison.OrdinalIgnoreCase) ? "photo" : "pdf";
 
     private static string SourceOf(IppRequest req) =>
         req.Find("requesting-user-name")?.AsString ?? "";
+
+    private byte[] RejectUnsupportedFormat(IppRequest req, string format)
+    {
+        _log?.LogWarning("[IPP] rejected unsupported document format: {Format}", format);
+        return Base(req, IppStatus.ClientErrorDocumentFormatNotSupported).ToBytes();
+    }
+
+    private static string FormatError(string format) =>
+        $"Unsupported or disabled document format: {DocumentFormatPolicy.Normalize(format)}";
 
     /// <summary>Builds a response pre-populated with the mandatory operation attributes.</summary>
     private static IppResponse Base(IppRequest req, IppStatus status = IppStatus.SuccessfulOk)

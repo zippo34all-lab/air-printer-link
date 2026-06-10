@@ -18,6 +18,7 @@ public class ConfigStoreTests
             cfg.Settings.Mdns = "Bonjour";
             cfg.Settings.Dpi = 600;
             cfg.Settings.Theme = "dark";
+            cfg.Settings.Formats.Urf = false;
             cfg.Settings.Formats.Png = false;
             cfg.Printers.Add(new PrinterShare
             {
@@ -42,6 +43,7 @@ public class ConfigStoreTests
             Assert.Equal("Bonjour", loaded.Settings.Mdns);
             Assert.Equal(600, loaded.Settings.Dpi);
             Assert.Equal("dark", loaded.Settings.Theme);
+            Assert.True(loaded.Settings.Formats.Urf);
             Assert.False(loaded.Settings.Formats.Png);
             Assert.True(loaded.Settings.Formats.Pdf);
             Assert.Single(loaded.Printers);

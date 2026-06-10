@@ -100,6 +100,7 @@ public sealed class IpcDispatcher
         if (prms is { } p)
         {
             var s = _config.Settings;
+            s.Formats ??= new AcceptedFormats();
             if (p.TryGetProperty("port", out var v) && v.ValueKind == JsonValueKind.Number) s.Port = v.GetInt32();
             if (p.TryGetProperty("mdns", out v)) s.Mdns = v.GetString() ?? s.Mdns;
             if (p.TryGetProperty("dpi", out v) && v.ValueKind == JsonValueKind.Number) s.Dpi = v.GetInt32();
@@ -112,6 +113,7 @@ public sealed class IpcDispatcher
                 if (f.TryGetProperty("jpeg", out v)) s.Formats.Jpeg = v.GetBoolean();
                 if (f.TryGetProperty("png", out v)) s.Formats.Png = v.GetBoolean();
             }
+            s.Formats.Urf = true;
             Persist();
             _log.Add("info", "[settings] updated");
         }
@@ -177,6 +179,7 @@ public sealed class IpcDispatcher
             _ => "pend",
         },
         Progress = j.Progress,
+        Error = j.Error ?? "",
         Time = RelativeTime(j.CreatedAt),
     };
 

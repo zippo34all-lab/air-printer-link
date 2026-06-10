@@ -14,16 +14,20 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
 {
     private readonly AppSettings _settings;
     private readonly ILogger? _log;
-    private readonly Action<PrintJobInfo>? _onProgress;
 
-    public WindowsPrintProcessor(AppSettings settings, ILogger? log = null, Action<PrintJobInfo>? onProgress = null)
+    public WindowsPrintProcessor(AppSettings settings, ILogger? log = null)
     {
         _settings = settings;
         _log = log;
-        _onProgress = onProgress;
     }
 
-    public async Task ProcessAsync(PrintJobInfo job, string documentPath, string documentFormat, PrinterShare printer, CancellationToken ct)
+    public async Task ProcessAsync(
+        PrintJobInfo job,
+        string documentPath,
+        string documentFormat,
+        PrinterShare printer,
+        Action<PrintJobInfo> progress,
+        CancellationToken ct)
     {
         var pages = new List<Bitmap>();
         try
@@ -38,7 +42,7 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
                     pages.Add(bmp);
                     job.Pages = total;
                     job.Progress = total > 0 ? (int)((i + 1) * 80.0 / total) : 0;
-                    _onProgress?.Invoke(job);
+                    progress(job);
                     return Task.CompletedTask;
                 }, ct);
             }
@@ -48,6 +52,8 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
                 pages.AddRange(UrfDecoder.Decode(await File.ReadAllBytesAsync(documentPath, ct)));
                 job.Pages = pages.Count;
                 job.Type = "photo";
+                job.Progress = 80;
+                progress(job);
             }
             else if (IsImage(documentFormat, head))
             {
@@ -55,6 +61,8 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
                 pages.Add(ImageDecoder.Load(await File.ReadAllBytesAsync(documentPath, ct)));
                 job.Pages = 1;
                 job.Type = "photo";
+                job.Progress = 80;
+                progress(job);
             }
             else
             {
@@ -83,7 +91,7 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
             _log?.LogInformation("[spool] {Pages} page(s) -> {Printer}", pages.Count, printer.Name);
             await Task.Run(() => SpoolPrinter.Print(printer.Name, pages, options), ct);
             job.Progress = 100;
-            _onProgress?.Invoke(job);
+            progress(job);
         }
         finally
         {

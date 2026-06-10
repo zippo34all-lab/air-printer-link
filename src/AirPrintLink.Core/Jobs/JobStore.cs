@@ -79,26 +79,33 @@ public sealed class JobStore
 
         try
         {
-            await _processor.ProcessAsync(job, path, documentFormat, printer, ct);
+            await _processor.ProcessAsync(job, path, documentFormat, printer, _ => Changed?.Invoke(), ct);
             job.State = JobState.Done;
             job.Progress = 100;
             _log?.LogInformation("[spool] job #{Id} completed", jobId);
+            Changed?.Invoke();
         }
         catch (Exception ex)
         {
             Fail(job, ex.Message);
             _log?.LogError(ex, "[spool] job #{Id} failed", jobId);
         }
-        Changed?.Invoke();
+    }
+
+    public void Fail(int jobId, string error)
+    {
+        if (_jobs.TryGetValue(jobId, out var job))
+        {
+            Fail(job, error);
+            _log?.LogWarning("[IPP] job #{Id} failed: {Error}", jobId, error);
+        }
     }
 
     public void Cancel(int jobId)
     {
         if (_jobs.TryGetValue(jobId, out var job) && job.State is JobState.Pending or JobState.Processing)
         {
-            job.State = JobState.Failed;
-            job.Error = "canceled";
-            Changed?.Invoke();
+            Fail(job, "canceled");
         }
     }
 
