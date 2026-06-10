@@ -106,19 +106,27 @@ public sealed class IpcDispatcher
             if (p.TryGetProperty("dpi", out v) && v.ValueKind == JsonValueKind.Number) s.Dpi = v.GetInt32();
             if (p.TryGetProperty("autostart", out v)) s.Autostart = v.GetBoolean();
             if (p.TryGetProperty("theme", out v)) s.Theme = v.GetString() ?? s.Theme;
+            if (p.TryGetProperty("language", out v)) s.Language = NormalizeLanguage(v.GetString());
             if (p.TryGetProperty("formats", out var f) && f.ValueKind == JsonValueKind.Object)
             {
                 if (f.TryGetProperty("pdf", out v)) s.Formats.Pdf = v.GetBoolean();
                 if (f.TryGetProperty("urf", out v)) s.Formats.Urf = v.GetBoolean();
+                if (f.TryGetProperty("pwgRaster", out v)) s.Formats.PwgRaster = v.GetBoolean();
                 if (f.TryGetProperty("jpeg", out v)) s.Formats.Jpeg = v.GetBoolean();
                 if (f.TryGetProperty("png", out v)) s.Formats.Png = v.GetBoolean();
             }
             s.Formats.Urf = true;
+            s.Formats.PwgRaster = true;
             Persist();
             _log.Add("info", "[settings] updated");
         }
         return _config.Settings;
     }
+
+    private static string NormalizeLanguage(string? language) =>
+        string.Equals(language, "ru", StringComparison.OrdinalIgnoreCase) ? "ru" :
+        string.Equals(language, "en", StringComparison.OrdinalIgnoreCase) ? "en" :
+        "system";
 
     private UiStatus SetRunning(bool running)
     {

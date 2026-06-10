@@ -20,35 +20,9 @@ public sealed class BonjourMdnsAdvertiser : IMdnsAdvertiser
 
         foreach (var p in printers)
         {
-            var psi = new ProcessStartInfo("dns-sd")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            // dns-sd -R <name> "_ipp._tcp,_universal" . <port> key=val ...
-            psi.ArgumentList.Add("-R");
-            psi.ArgumentList.Add(p.InstanceName);
-            psi.ArgumentList.Add("_ipp._tcp,_universal");
-            psi.ArgumentList.Add(".");
-            psi.ArgumentList.Add(p.Port.ToString());
-            foreach (var kv in p.Txt)
-                psi.ArgumentList.Add($"{kv.Key}={kv.Value}");
-
-            try
-            {
-                var proc = Process.Start(psi);
-                if (proc is not null)
-                {
-                    _procs.Add(proc);
-                    _log?.LogInformation("[mDNS/Bonjour] dns-sd -R {Name} _ipp._tcp,_universal :{Port}", p.InstanceName, p.Port);
-                }
-            }
-            catch (Exception ex)
-            {
-                _log?.LogError(ex, "[mDNS/Bonjour] failed to start dns-sd for {Name}", p.InstanceName);
-            }
+            StartRegistration(p, "_ipp._tcp,_universal,_print", p.Port);
+            // IPP Everywhere legacy flagship service. Port 0 means LPD is intentionally unsupported.
+            StartRegistration(p, "_printer._tcp", 0);
         }
 
         return Task.CompletedTask;
@@ -78,5 +52,40 @@ public sealed class BonjourMdnsAdvertiser : IMdnsAdvertiser
     {
         StopInternal();
         return ValueTask.CompletedTask;
+    }
+
+    private void StartRegistration(AdvertisedPrinter p, string regType, int port)
+    {
+        var psi = new ProcessStartInfo("dns-sd")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        // dns-sd -R <name> <regtype> . <port> key=val ...
+        psi.ArgumentList.Add("-R");
+        psi.ArgumentList.Add(p.InstanceName);
+        psi.ArgumentList.Add(regType);
+        psi.ArgumentList.Add(".");
+        psi.ArgumentList.Add(port.ToString());
+        foreach (var kv in p.Txt)
+            psi.ArgumentList.Add($"{kv.Key}={kv.Value}");
+
+        try
+        {
+            var proc = Process.Start(psi);
+            if (proc is not null)
+            {
+                _procs.Add(proc);
+                _log?.LogInformation("[mDNS/Bonjour] dns-sd -R {Name} {RegType} :{Port}",
+                    p.InstanceName, regType, port);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log?.LogError(ex, "[mDNS/Bonjour] failed to start dns-sd for {Name} {RegType}",
+                p.InstanceName, regType);
+        }
     }
 }

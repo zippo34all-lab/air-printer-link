@@ -44,6 +44,7 @@ public class AirPrintTxtBuilderTests
 
         Assert.False(string.IsNullOrWhiteSpace(Get(txt, "URF")));
         Assert.Contains("image/urf", Get(txt, "pdl"));
+        Assert.Contains("image/pwg-raster", Get(txt, "pdl"));
     }
 
     [Fact]
@@ -59,6 +60,7 @@ public class AirPrintTxtBuilderTests
 
         Assert.DoesNotContain("application/pdf", pdl);
         Assert.Contains("image/urf", pdl);
+        Assert.Contains("image/pwg-raster", pdl);
         Assert.DoesNotContain("image/jpeg", pdl);
         Assert.Contains("image/png", pdl);
     }

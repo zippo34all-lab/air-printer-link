@@ -59,5 +59,12 @@ public static class ConfigStore
         config.Settings ??= new AppSettings();
         config.Settings.Formats ??= new AcceptedFormats();
         config.Settings.Formats.Urf = true;
+        config.Settings.Formats.PwgRaster = true;
+        config.Settings.Language = NormalizeLanguage(config.Settings.Language);
     }
+
+    private static string NormalizeLanguage(string? language) =>
+        string.Equals(language, "ru", StringComparison.OrdinalIgnoreCase) ? "ru" :
+        string.Equals(language, "en", StringComparison.OrdinalIgnoreCase) ? "en" :
+        "system";
 }

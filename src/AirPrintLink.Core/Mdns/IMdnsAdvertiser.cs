@@ -1,13 +1,16 @@
 namespace AirPrintLink.Core.Mdns;
 
-/// <summary>A single printer to advertise over mDNS as <c>_ipp._tcp</c> (+ <c>_universal</c> subtype).</summary>
+/// <summary>
+/// A single printer to advertise over mDNS as IPP, with AirPrint (<c>_universal</c>)
+/// and IPP Everywhere/Android (<c>_print</c>) subtypes.
+/// </summary>
 public sealed record AdvertisedPrinter(
     string InstanceName,
     int Port,
     IReadOnlyList<KeyValuePair<string, string>> Txt);
 
 /// <summary>
-/// Advertises AirPrint printers over multicast DNS. Implementations: a self-contained managed
+/// Advertises driverless printers over multicast DNS. Implementations: a self-contained managed
 /// responder (default) and an Apple-Bonjour-backed fallback.
 /// </summary>
 public interface IMdnsAdvertiser : IAsyncDisposable

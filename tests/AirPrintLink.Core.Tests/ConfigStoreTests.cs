@@ -18,7 +18,9 @@ public class ConfigStoreTests
             cfg.Settings.Mdns = "Bonjour";
             cfg.Settings.Dpi = 600;
             cfg.Settings.Theme = "dark";
+            cfg.Settings.Language = "en";
             cfg.Settings.Formats.Urf = false;
+            cfg.Settings.Formats.PwgRaster = false;
             cfg.Settings.Formats.Png = false;
             cfg.Printers.Add(new PrinterShare
             {
@@ -43,7 +45,9 @@ public class ConfigStoreTests
             Assert.Equal("Bonjour", loaded.Settings.Mdns);
             Assert.Equal(600, loaded.Settings.Dpi);
             Assert.Equal("dark", loaded.Settings.Theme);
+            Assert.Equal("en", loaded.Settings.Language);
             Assert.True(loaded.Settings.Formats.Urf);
+            Assert.True(loaded.Settings.Formats.PwgRaster);
             Assert.False(loaded.Settings.Formats.Png);
             Assert.True(loaded.Settings.Formats.Pdf);
             Assert.Single(loaded.Printers);
@@ -66,6 +70,27 @@ public class ConfigStoreTests
         Assert.Equal(631, cfg.Settings.Port);
         Assert.Equal("Managed", cfg.Settings.Mdns);
         Assert.Equal(300, cfg.Settings.Dpi);
+        Assert.Equal("system", cfg.Settings.Language);
         Assert.Empty(cfg.Printers);
+    }
+
+    [Fact]
+    public void Load_Normalizes_Unknown_Language_To_System()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "aplink_" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var cfg = new AppConfig();
+            cfg.Settings.Language = "de";
+            ConfigStore.Save(cfg, tmp);
+
+            var loaded = ConfigStore.Load(tmp);
+
+            Assert.Equal("system", loaded.Settings.Language);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
     }
 }

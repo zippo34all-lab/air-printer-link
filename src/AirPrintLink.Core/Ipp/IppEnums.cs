@@ -54,6 +54,8 @@ public enum IppOperation : short
     GetJobAttributes = 0x0009,
     GetJobs = 0x000A,
     GetPrinterAttributes = 0x000B,
+    CancelMyJobs = 0x0039,
+    CloseJob = 0x003B,
     IdentifyPrinter = 0x003C,
 }
 

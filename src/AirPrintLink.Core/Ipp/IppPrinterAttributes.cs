@@ -10,7 +10,8 @@ public static class IppPrinterAttributes
     {
         IppOperation.PrintJob, IppOperation.ValidateJob, IppOperation.CreateJob,
         IppOperation.SendDocument, IppOperation.CancelJob, IppOperation.GetJobAttributes,
-        IppOperation.GetJobs, IppOperation.GetPrinterAttributes, IppOperation.IdentifyPrinter,
+        IppOperation.GetJobs, IppOperation.GetPrinterAttributes, IppOperation.CancelMyJobs,
+        IppOperation.CloseJob, IppOperation.IdentifyPrinter,
     };
 
     public static string PrinterUri(PrinterShare p, string host, int port) =>
@@ -31,9 +32,12 @@ public static class IppPrinterAttributes
         g.Add(IppTag.TextWithoutLanguage, "printer-info", name);
         g.Add(IppTag.TextWithoutLanguage, "printer-make-and-model", p.Name);
         g.Add(IppTag.TextWithoutLanguage, "printer-device-id", $"MFG:Air Printer Link;MDL:{p.Name};CMD:{cmd};");
+        g.Add(IppTag.NameWithoutLanguage, "printer-dns-sd-name", name);
         g.Add(IppTag.Uri, "printer-more-info", $"http://{host}:{port}/");
         g.Add(IppTag.Uri, "printer-uuid", $"urn:uuid:{p.Uuid}");
-        g.Add(new IppAttribute(IppTag.Keyword, "ipp-features-supported", "airprint-1.4"));
+        g.Add(IppTag.Uri, "device-uuid", $"urn:uuid:{p.Uuid}");
+        g.Add(new IppAttribute(IppTag.Keyword, "ipp-features-supported",
+            "airprint-1.4", "ipp-everywhere", "ipp-everywhere-server"));
         g.Add(IppTag.Enum, "printer-state", (int)IppPrinterState.Idle);
         g.Add(IppTag.Keyword, "printer-state-reasons", "none");
         g.Add(IppTag.Boolean, "printer-is-accepting-jobs", true);
@@ -56,6 +60,10 @@ public static class IppPrinterAttributes
             formats.Cast<object>().ToArray()));
         g.Add(IppTag.Keyword, "compression-supported", "none");
         g.Add(IppTag.Keyword, "pdl-override-supported", "attempted");
+        g.Add(IppTag.Integer, "document-password-supported", 0);
+        g.Add(IppTag.Boolean, "page-ranges-supported", false);
+        g.Add(new IppAttribute(IppTag.Keyword, "multiple-document-handling-supported", "single-document"));
+        g.Add(IppTag.Keyword, "multiple-document-handling-default", "single-document");
 
         g.Add(IppTag.Boolean, "color-supported", p.ColorCapable);
         var colorModes = new IppAttribute(IppTag.Keyword, "print-color-mode-supported", "monochrome");
@@ -90,16 +98,14 @@ public static class IppPrinterAttributes
         g.Add(new IppAttribute(IppTag.BegCollection, "media-size-supported", a4Size, letterSize));
 
         g.Add(new IppAttribute(IppTag.Keyword, "media-col-supported",
-            "media-size", "media-top-margin", "media-bottom-margin", "media-left-margin", "media-right-margin"));
+            "media-size", "media-source", "media-top-margin", "media-bottom-margin",
+            "media-left-margin", "media-right-margin"));
 
-        var mediaColDefault = new IppCollection()
-            .Add(IppTag.BegCollection, "media-size", a4Size)
-            .Add(IppTag.Integer, "media-top-margin", margin)
-            .Add(IppTag.Integer, "media-bottom-margin", margin)
-            .Add(IppTag.Integer, "media-left-margin", margin)
-            .Add(IppTag.Integer, "media-right-margin", margin);
+        var mediaColDefault = MediaCol(a4Size, margin);
+        var mediaColLetter = MediaCol(letterSize, margin);
+        g.Add(new IppAttribute(IppTag.BegCollection, "media-col-database", mediaColDefault, mediaColLetter));
         g.Add(new IppAttribute(IppTag.BegCollection, "media-col-default", mediaColDefault));
-        g.Add(new IppAttribute(IppTag.BegCollection, "media-col-ready", mediaColDefault));
+        g.Add(new IppAttribute(IppTag.BegCollection, "media-col-ready", mediaColDefault, mediaColLetter));
 
         g.Add(IppTag.Integer, "media-top-margin-supported", margin);
         g.Add(IppTag.Integer, "media-bottom-margin-supported", margin);
@@ -118,15 +124,27 @@ public static class IppPrinterAttributes
 
         g.Add(new IppAttribute(IppTag.Enum, "print-quality-supported", 3, 4, 5));
         g.Add(IppTag.Enum, "print-quality-default", 4);
+        g.Add(new IppAttribute(IppTag.Keyword, "print-scaling-supported", "auto", "auto-fit", "fill", "fit", "none"));
+        g.Add(IppTag.Keyword, "print-scaling-default", "auto");
 
         g.Add(IppTag.RangeOfInteger, "copies-supported", new IppRange(1, 99));
         g.Add(IppTag.Integer, "copies-default", 1);
 
         g.Add(new IppAttribute(IppTag.Enum, "finishings-supported", 3));
+        g.Add(new IppAttribute(IppTag.Enum, "finishings-ready", 3));
         g.Add(IppTag.Enum, "finishings-default", 3);
 
         g.Add(IppTag.Keyword, "job-creation-attributes-supported",
-            "copies", "sides", "media", "print-color-mode", "printer-resolution");
+            "copies", "document-format", "finishings", "media", "media-col",
+            "multiple-document-handling", "orientation-requested", "print-color-mode",
+            "print-quality", "print-scaling", "printer-resolution", "sides");
+        g.Add(new IppAttribute(IppTag.Keyword, "which-jobs-supported", "not-completed", "completed", "all"));
+
+        // PWG Raster capabilities used by Android/Mopria/IPP Everywhere clients.
+        g.Add(new IppAttribute(IppTag.Resolution, "pwg-raster-document-resolution-supported",
+            IppResolution.Dpi(300), IppResolution.Dpi(600)));
+        g.Add(IppTag.Keyword, "pwg-raster-document-sheet-back", "normal");
+        g.Add(new IppAttribute(IppTag.Keyword, "pwg-raster-document-type-supported", "sgray_8", "srgb_8"));
 
         // URF (Apple Raster) capabilities — required for AirPrint raster jobs.
         var urf = new IppAttribute(IppTag.Keyword, "urf-supported",
@@ -141,8 +159,17 @@ public static class IppPrinterAttributes
     {
         DocumentFormatPolicy.Pdf => "PDF",
         DocumentFormatPolicy.Urf => "URF",
+        DocumentFormatPolicy.PwgRaster => "PWGRaster",
         DocumentFormatPolicy.Jpeg => "JPEG",
         DocumentFormatPolicy.Png => "PNG",
         _ => format,
     };
+
+    private static IppCollection MediaCol(IppCollection mediaSize, int margin) => new IppCollection()
+        .Add(IppTag.BegCollection, "media-size", mediaSize)
+        .Add(IppTag.Integer, "media-top-margin", margin)
+        .Add(IppTag.Integer, "media-bottom-margin", margin)
+        .Add(IppTag.Integer, "media-left-margin", margin)
+        .Add(IppTag.Integer, "media-right-margin", margin)
+        .Add(IppTag.Keyword, "media-source", "auto");
 }

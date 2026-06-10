@@ -89,6 +89,7 @@ app.MapPost("/{**path}", async (HttpContext ctx, IppServer ipp, string? path) =>
     }
     var responseBytes = await ipp.HandleAsync(path ?? "", ms.ToArray(), ctx.Request.Host.Host, ctx.RequestAborted);
     ctx.Response.ContentType = "application/ipp";
+    ctx.Response.Headers.CacheControl = "no-cache";
     // Explicit length (no chunked encoding) — keeps strict IPP clients (iOS/CUPS) happy.
     ctx.Response.ContentLength = responseBytes.Length;
     await ctx.Response.Body.WriteAsync(responseBytes, ctx.RequestAborted);

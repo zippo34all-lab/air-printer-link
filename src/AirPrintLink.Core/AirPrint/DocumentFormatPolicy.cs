@@ -7,16 +7,20 @@ public static class DocumentFormatPolicy
 {
     public const string Pdf = "application/pdf";
     public const string Urf = "image/urf";
+    public const string PwgRaster = "image/pwg-raster";
+    public const string CupsRaster = "application/vnd.cups-raster";
+    public const string OctetStream = "application/octet-stream";
     public const string Jpeg = "image/jpeg";
     public const string Png = "image/png";
 
-    /// <summary>URF stays mandatory because iOS uses it as an AirPrint capability signal.</summary>
+    /// <summary>URF stays mandatory for AirPrint; PWG Raster is mandatory for Android/IPP Everywhere.</summary>
     public static IReadOnlyList<string> Advertised(AppSettings settings)
     {
         var formats = FormatsOf(settings);
         var result = new List<string>();
         if (formats.Pdf) result.Add(Pdf);
         result.Add(Urf);
+        result.Add(PwgRaster);
         if (formats.Jpeg) result.Add(Jpeg);
         if (formats.Png) result.Add(Png);
         return result;
@@ -30,12 +34,14 @@ public static class DocumentFormatPolicy
         var formats = FormatsOf(settings);
         var format = Normalize(documentFormat);
         if (string.IsNullOrEmpty(format))
-            format = Pdf;
+            format = Default(settings);
 
         return format switch
         {
             Pdf => formats.Pdf,
             Urf => true,
+            PwgRaster or CupsRaster => true,
+            OctetStream => true,
             Jpeg => formats.Jpeg,
             Png => formats.Png,
             _ => false,
@@ -55,6 +61,7 @@ public static class DocumentFormatPolicy
         return format switch
         {
             "image/jpg" => Jpeg,
+            "application/pclm" or "application/vnd.hp-pclm" => Pdf,
             _ => format,
         };
     }

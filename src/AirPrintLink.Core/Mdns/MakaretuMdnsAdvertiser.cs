@@ -1,3 +1,4 @@
+using System.Net;
 using AirPrintLink.Core.Net;
 using Makaretu.Dns;
 using Microsoft.Extensions.Logging;
@@ -10,8 +11,9 @@ namespace AirPrintLink.Core.Mdns;
 /// </summary>
 public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
 {
-    private const string ServiceName = "_ipp._tcp";
-    private const string Subtype = "_universal";
+    private const string IppServiceName = "_ipp._tcp";
+    private const string PrinterServiceName = "_printer._tcp";
+    private static readonly string[] IppSubtypes = { "_universal", "_print" };
 
     private readonly ILogger? _log;
     private MulticastService? _mdns;
@@ -51,40 +53,28 @@ public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
             {
                 // Makaretu rejects non-ASCII on the wire — romanize names for the managed path.
                 var instance = AsciiSanitizer.ToAscii(p.InstanceName);
-                var profile = new ServiceProfile(instance, ServiceName, (ushort)p.Port,
+                var profile = new ServiceProfile(instance, IppServiceName, (ushort)p.Port,
                     lanAddresses.Count > 0 ? lanAddresses : null);
 
-                if (lanAddresses.Count > 0)
-                {
-                    profile.HostName = hostName;
-                    foreach (var srv in profile.Resources.OfType<SRVRecord>())
-                        srv.Target = hostName;
-                    profile.Resources.RemoveAll(r => r is AddressRecord);
-                    foreach (var ip in lanAddresses)
-                        profile.Resources.Add(AddressRecord.Create(hostName, ip));
-                }
-
-                // Replace the profile's auto-generated TXT with our exact, ordered AirPrint set.
-                profile.Resources.RemoveAll(r => r is TXTRecord);
-                var txt = new TXTRecord { Name = profile.FullyQualifiedName };
-                foreach (var kv in p.Txt)
-                    txt.Strings.Add(AsciiSanitizer.ToAscii($"{kv.Key}={kv.Value}"));
-                profile.Resources.Add(txt);
-
-                if (!profile.Subtypes.Contains(Subtype))
-                    profile.Subtypes.Add(Subtype);
-
-                // net-mdns does not reliably emit the subtype PTR from Subtypes, yet
-                // "_universal._sub._ipp._tcp" is exactly what iOS browses for. Add it explicitly.
-                profile.Resources.Add(new PTRRecord
-                {
-                    Name = $"{Subtype}._sub.{profile.QualifiedServiceName}",
-                    DomainName = profile.FullyQualifiedName,
-                });
+                PinHost(profile, lanAddresses, hostName);
+                ReplaceTxt(profile, p);
+                foreach (var subtype in IppSubtypes)
+                    AddSubtype(profile, subtype);
 
                 _sd.Advertise(profile);
                 _profiles.Add(profile);
-                _log?.LogInformation("[mDNS] advertised {Service} / {Name} (+{Subtype})", ServiceName, instance, Subtype);
+                _log?.LogInformation("[mDNS] advertised {Service} / {Name} (+{Subtypes})",
+                    IppServiceName, instance, string.Join(",", IppSubtypes));
+
+                // IPP Everywhere expects the legacy flagship "_printer._tcp" service with port 0
+                // to be present even though LPD is not supported.
+                var printerProfile = new ServiceProfile(instance, PrinterServiceName, 0,
+                    lanAddresses.Count > 0 ? lanAddresses : null);
+                PinHost(printerProfile, lanAddresses, hostName);
+                ReplaceTxt(printerProfile, p);
+                _sd.Advertise(printerProfile);
+                _profiles.Add(printerProfile);
+                _log?.LogInformation("[mDNS] advertised {Service} / {Name} (port 0)", PrinterServiceName, instance);
             }
             catch (Exception ex)
             {
@@ -128,5 +118,41 @@ public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
     {
         StopInternal();
         return ValueTask.CompletedTask;
+    }
+
+    private static void PinHost(ServiceProfile profile, IReadOnlyList<IPAddress> lanAddresses, DomainName hostName)
+    {
+        if (lanAddresses.Count == 0)
+            return;
+
+        profile.HostName = hostName;
+        foreach (var srv in profile.Resources.OfType<SRVRecord>())
+            srv.Target = hostName;
+        profile.Resources.RemoveAll(r => r is AddressRecord);
+        foreach (var ip in lanAddresses)
+            profile.Resources.Add(AddressRecord.Create(hostName, ip));
+    }
+
+    private static void ReplaceTxt(ServiceProfile profile, AdvertisedPrinter p)
+    {
+        profile.Resources.RemoveAll(r => r is TXTRecord);
+        var txt = new TXTRecord { Name = profile.FullyQualifiedName };
+        foreach (var kv in p.Txt)
+            txt.Strings.Add(AsciiSanitizer.ToAscii($"{kv.Key}={kv.Value}"));
+        profile.Resources.Add(txt);
+    }
+
+    private static void AddSubtype(ServiceProfile profile, string subtype)
+    {
+        if (!profile.Subtypes.Contains(subtype))
+            profile.Subtypes.Add(subtype);
+
+        // net-mdns does not reliably emit subtype PTRs from Subtypes. Add them explicitly:
+        // iOS browses "_universal._sub._ipp._tcp"; Android/IPP Everywhere browses "_print...".
+        profile.Resources.Add(new PTRRecord
+        {
+            Name = $"{subtype}._sub.{profile.QualifiedServiceName}",
+            DomainName = profile.FullyQualifiedName,
+        });
     }
 }

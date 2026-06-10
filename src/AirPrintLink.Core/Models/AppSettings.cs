@@ -20,6 +20,9 @@ public sealed class AppSettings
 
     /// <summary>UI theme: "light" or "dark".</summary>
     public string Theme { get; set; } = "light";
+
+    /// <summary>UI language: "system", "ru", or "en".</summary>
+    public string Language { get; set; } = "system";
 }
 
 /// <summary>Toggles for accepted incoming document formats (see Settings screen).</summary>
@@ -27,6 +30,7 @@ public sealed class AcceptedFormats
 {
     public bool Pdf { get; set; } = true;
     public bool Urf { get; set; } = true;
+    public bool PwgRaster { get; set; } = true;
     public bool Jpeg { get; set; } = true;
     public bool Png { get; set; } = true;
 }

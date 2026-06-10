@@ -1,13 +1,6 @@
 /* app.jsx — Air Printer Link root: window chrome, sidebar, live state via window.bridge */
 const { useState, useEffect, useRef } = React;
 
-const NAV = [
-  { id: "printers", label: "Принтеры", icon: "printer" },
-  { id: "jobs", label: "Задания", icon: "list" },
-  { id: "status", label: "Статус службы", icon: "pulse" },
-  { id: "settings", label: "Настройки", icon: "gear" },
-];
-
 /* Invisible edge zones that initiate the native resize loop in the WinForms host. */
 function ResizeEdges() {
   const Z = 6, C = 14; // edge thickness / corner size
@@ -31,11 +24,33 @@ function ResizeEdges() {
   );
 }
 
-const DEFAULT_FORMATS = { pdf: true, urf: true, jpeg: true, png: true };
+const DEFAULT_FORMATS = { pdf: true, urf: true, pwgRaster: true, jpeg: true, png: true };
 const withRequiredFormats = (s) => ({
   ...s,
-  formats: { ...DEFAULT_FORMATS, ...(s.formats || {}), urf: true },
+  formats: { ...DEFAULT_FORMATS, ...(s.formats || {}), urf: true, pwgRaster: true },
+  language: ["system", "ru", "en"].includes(s.language) ? s.language : "system",
 });
+
+const SYSTEM_LANG = ((navigator.language || navigator.userLanguage || "en").toLowerCase().startsWith("ru")) ? "ru" : "en";
+const LANG_LABELS = {
+  system: { ru: "Системный", en: "System" },
+  ru: { ru: "Русский", en: "Russian" },
+  en: { ru: "English", en: "English" },
+};
+const I18N = {
+  ru: {
+    navPrinters: "Принтеры", navJobs: "Задания", navStatus: "Статус службы", navSettings: "Настройки",
+    navInfo: "Сведения", about: "О программе", build: "сборка", serviceActive: "Служба активна",
+    servicePaused: "Приостановлено", minimize: "Свернуть", maximize: "Развернуть", close: "Закрыть",
+    jobsTitle: "Задания",
+  },
+  en: {
+    navPrinters: "Printers", navJobs: "Jobs", navStatus: "Service Status", navSettings: "Settings",
+    navInfo: "Info", about: "About", build: "build", serviceActive: "Service active",
+    servicePaused: "Paused", minimize: "Minimize", maximize: "Maximize", close: "Close",
+    jobsTitle: "Jobs",
+  },
+};
 
 function App() {
   const [tab, setTab] = useState(localStorage.getItem("apl_tab") || "printers");
@@ -45,12 +60,21 @@ function App() {
   const [ver, setVer] = useState({ version: "0.1.0", build: "" });
   const [settings, setSettings] = useState({
     port: "631", mdns: "Managed", dpi: "300", autostart: true,
-    formats: { pdf: true, urf: true, jpeg: true, png: true }, theme: "light",
+    formats: { pdf: true, urf: true, pwgRaster: true, jpeg: true, png: true }, theme: "light", language: "system",
   });
   const pendingRef = useRef({}); // printer id -> { patch, timer } (debounced server sync)
 
   const theme = settings.theme === "dark" ? "dark" : "light";
+  const lang = settings.language === "ru" || settings.language === "en" ? settings.language : SYSTEM_LANG;
+  const t = (key) => (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
+  const nav = [
+    { id: "printers", label: t("navPrinters"), icon: "printer" },
+    { id: "jobs", label: t("navJobs"), icon: "list" },
+    { id: "status", label: t("navStatus"), icon: "pulse" },
+    { id: "settings", label: t("navSettings"), icon: "gear" },
+  ];
   useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
+  useEffect(() => { document.documentElement.lang = lang; }, [lang]);
   useEffect(() => { localStorage.setItem("apl_tab", tab); }, [tab]);
 
   // Initial load + live event subscriptions.
@@ -129,7 +153,7 @@ function App() {
     const normalized = withRequiredFormats(next);
     return window.bridge.request("settings.set", {
       port: parseInt(normalized.port) || 631, mdns: normalized.mdns, dpi: parseInt(normalized.dpi) || 300,
-      autostart: !!normalized.autostart, theme: normalized.theme, formats: normalized.formats,
+      autostart: !!normalized.autostart, theme: normalized.theme, language: normalized.language, formats: normalized.formats,
     });
   };
   const setSettingsFn = (updater) => setSettings((prev) => {
@@ -153,9 +177,9 @@ function App() {
         </div>
         <div className="spacer" />
         <div className="wincontrols">
-          <button title="Свернуть" onClick={() => window.bridge.win("minimize")}><Icon name="min" /></button>
-          <button title="Развернуть" onClick={() => window.bridge.win("maximize")}><Icon name="max" /></button>
-          <button className="close" title="Закрыть" onClick={() => window.bridge.win("close")}><Icon name="close" /></button>
+          <button title={t("minimize")} onClick={() => window.bridge.win("minimize")}><Icon name="min" /></button>
+          <button title={t("maximize")} onClick={() => window.bridge.win("maximize")}><Icon name="max" /></button>
+          <button className="close" title={t("close")} onClick={() => window.bridge.win("close")}><Icon name="close" /></button>
         </div>
       </div>
 
@@ -163,7 +187,7 @@ function App() {
         <aside className="sidebar">
           <div className="nav-section">Air Printer Link</div>
           <nav className="nav">
-            {NAV.map((n) => (
+            {nav.map((n) => (
               <button key={n.id} className={"nav-item" + (tab === n.id ? " active" : "")} onClick={() => setTab(n.id)}>
                 <Icon name={n.icon} className="ico" />
                 {n.label}
@@ -173,13 +197,13 @@ function App() {
           </nav>
           <div className="grow" />
           <div className="sidebar-foot">
-            <div className="nav-section">Сведения</div>
+            <div className="nav-section">{t("navInfo")}</div>
             <nav className="nav">
               <button className={"nav-item" + (tab === "about" ? " active" : "")} onClick={() => setTab("about")}>
-                <Icon name="info" className="ico" />О программе
+                <Icon name="info" className="ico" />{t("about")}
               </button>
             </nav>
-            <div className="build">Air Printer Link <span className="mono">{ver.version}</span> · сборка <span className="mono">{ver.build || "—"}</span></div>
+            <div className="build">Air Printer Link <span className="mono">{ver.version}</span> · {t("build")} <span className="mono">{ver.build || "—"}</span></div>
           </div>
         </aside>
 
@@ -192,19 +216,19 @@ function App() {
             <div className="spacer" />
             <div className="tb-pill">
               <span className={"dot " + (running ? "ok" : "warn")} />
-              {running ? "Служба активна" : "Приостановлено"}
+              {running ? t("serviceActive") : t("servicePaused")}
               <span className="mono">· :{settings.port}</span>
             </div>
-            <button className="tb-ico-btn" onClick={() => setTab("jobs")} title="Задания">
+            <button className="tb-ico-btn" onClick={() => setTab("jobs")} title={t("jobsTitle")}>
               <Icon name="bell" />{activeJobs > 0 && <span className="nd" />}
             </button>
           </div>
           <div className="content-scroll" key={tab}>
-            {tab === "printers" && <PrintersView printers={printers} update={update} refresh={refresh} settings={settings} />}
-            {tab === "jobs" && <JobsView jobs={jobs} />}
-            {tab === "status" && <StatusView status={status} toggleRunning={toggleRunning} />}
-            {tab === "settings" && <SettingsView settings={settings} setSettings={setSettingsFn} theme={theme} setTheme={setTheme} ver={ver} />}
-            {tab === "about" && <AboutView ver={ver} />}
+            {tab === "printers" && <PrintersView printers={printers} update={update} refresh={refresh} settings={settings} lang={lang} t={t} />}
+            {tab === "jobs" && <JobsView jobs={jobs} lang={lang} />}
+            {tab === "status" && <StatusView status={status} toggleRunning={toggleRunning} lang={lang} />}
+            {tab === "settings" && <SettingsView settings={settings} setSettings={setSettingsFn} theme={theme} setTheme={setTheme} ver={ver} lang={lang} systemLang={SYSTEM_LANG} langLabels={LANG_LABELS} />}
+            {tab === "about" && <AboutView ver={ver} lang={lang} />}
           </div>
         </main>
       </div>

@@ -3,8 +3,8 @@ using AirPrintLink.Core.Models;
 namespace AirPrintLink.Core.AirPrint;
 
 /// <summary>
-/// Builds the DNS-SD TXT records AirPrint (iOS) needs to discover and use a printer.
-/// The set mirrors the design's <c>txtRecords()</c> and Apple's Bonjour Printing Specification.
+/// Builds the DNS-SD TXT records AirPrint and IPP Everywhere clients need to discover a printer.
+/// The set mirrors Apple's Bonjour Printing keys and the PWG DNS-SD profile.
 /// Two rules iOS enforces: the <c>URF</c> key must be present and non-empty, and <c>pdl</c>
 /// must include <c>image/urf</c> — otherwise the printer is never listed.
 /// </summary>
@@ -26,15 +26,20 @@ public static class AirPrintTxtBuilder
 
         var txt = new List<KeyValuePair<string, string>>
         {
+            Kv("rp", rp),
             Kv("txtvers", "1"),
             Kv("qtotal", "1"),
-            Kv("rp", rp),
+            Kv("air", "none"),
+            Kv("TLS", "none"),
             Kv("ty", ty),
             Kv("note", p.Location ?? ""),
             Kv("pdl", pdl),
             Kv("URF", Urf),
             Kv("Color", p is { Color: true, ColorCapable: true } ? "T" : "F"),
             Kv("Duplex", p is { Duplex: true, DuplexCapable: true } ? "T" : "F"),
+            Kv("Copies", "F"),
+            Kv("Collate", "F"),
+            Kv("PaperMax", "legal-A4"),
             Kv("Scan", "F"),
             Kv("Fax", "F"),
             Kv("kind", "document"),

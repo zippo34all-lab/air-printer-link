@@ -6,7 +6,8 @@ using Microsoft.Extensions.Logging;
 namespace AirPrintLink.Core.Printing;
 
 /// <summary>
-/// The real print pipeline: decode the received document (PDF, Apple Raster/URF, or JPEG/PNG) to
+/// The real print pipeline: decode the received document (PDF, Apple Raster/URF, PWG Raster,
+/// or JPEG/PNG) to
 /// page bitmaps, then spool them to the mapped Windows printer applying its color/duplex settings
 /// and the configured DPI.
 /// </summary>
@@ -50,6 +51,17 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
             {
                 _log?.LogInformation("[render] URF (Apple Raster) -> rasters");
                 pages.AddRange(UrfDecoder.Decode(await File.ReadAllBytesAsync(documentPath, ct)));
+                job.Pages = pages.Count;
+                job.Type = "photo";
+                job.Progress = 80;
+                progress(job);
+            }
+            else if (PwgRasterDecoder.LooksLikePwgRaster(head) ||
+                     documentFormat.Contains("pwg-raster", StringComparison.OrdinalIgnoreCase) ||
+                     documentFormat.Contains("cups-raster", StringComparison.OrdinalIgnoreCase))
+            {
+                _log?.LogInformation("[render] PWG Raster -> rasters");
+                pages.AddRange(PwgRasterDecoder.Decode(await File.ReadAllBytesAsync(documentPath, ct)));
                 job.Pages = pages.Count;
                 job.Type = "photo";
                 job.Progress = 80;

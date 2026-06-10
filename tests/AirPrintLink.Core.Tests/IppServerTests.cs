@@ -79,11 +79,12 @@ public class IppServerTests
         var formats = resp.Find("document-format-supported")!.AsStrings.ToList();
         Assert.Contains("application/pdf", formats);
         Assert.Contains("image/urf", formats);
+        Assert.Contains("image/pwg-raster", formats);
         Assert.Contains("image/jpeg", formats);
-        Assert.DoesNotContain("image/pwg-raster", formats);
         Assert.Equal(true, resp.Find("printer-is-accepting-jobs")!.First);
         Assert.False(string.IsNullOrEmpty(resp.Find("printer-uuid")!.AsString));
         Assert.NotNull(resp.Find("urf-supported"));
+        Assert.NotNull(resp.Find("pwg-raster-document-type-supported"));
     }
 
     [Fact]
@@ -103,6 +104,7 @@ public class IppServerTests
         Assert.Equal((int)IppStatus.SuccessfulOk, (int)resp.Operation);
         Assert.DoesNotContain("application/pdf", formats);
         Assert.Contains("image/urf", formats);
+        Assert.Contains("image/pwg-raster", formats);
         Assert.DoesNotContain("image/jpeg", formats);
         Assert.Contains("image/png", formats);
         Assert.Equal("image/urf", resp.Find("document-format-default")!.AsString);
@@ -171,6 +173,39 @@ public class IppServerTests
         var job = jobs.Get(jobId)!;
         Assert.Equal(JobState.Failed, job.State);
         Assert.Contains("application/pdf", job.Error ?? "");
+    }
+
+    [Fact]
+    public async Task Create_SendDocument_Then_CloseJob_Completes_Job()
+    {
+        var (server, jobs) = NewServer();
+        var createReq = BuildRequest(IppOperation.CreateJob, BaseOpAttrs
+            .Append((IppTag.MimeMediaType, "document-format", "image/pwg-raster"))
+            .Append((IppTag.NameWithoutLanguage, "job-name", "Android raster"))
+            .ToArray());
+        var createResp = IppReader.Parse(await server.HandleAsync("ipp/print", createReq, "host", default), out _);
+        var jobId = createResp.Find("job-id")!.AsInt!.Value;
+
+        var sendReq = BuildRequest(IppOperation.SendDocument, BaseOpAttrs
+            .Append((IppTag.Integer, "job-id", jobId))
+            .Append((IppTag.MimeMediaType, "document-format", "image/pwg-raster"))
+            .Append((IppTag.Boolean, "last-document", false))
+            .ToArray(), Encoding.ASCII.GetBytes("RaS2 placeholder"));
+        var sendResp = IppReader.Parse(await server.HandleAsync("ipp/print", sendReq, "host", default), out _);
+
+        Assert.Equal((int)IppStatus.SuccessfulOk, (int)sendResp.Operation);
+        Assert.Equal(JobState.Pending, jobs.Get(jobId)!.State);
+
+        var closeReq = BuildRequest(IppOperation.CloseJob, BaseOpAttrs
+            .Append((IppTag.Integer, "job-id", jobId))
+            .ToArray());
+        var closeResp = IppReader.Parse(await server.HandleAsync("ipp/print", closeReq, "host", default), out _);
+
+        Assert.Equal((int)IppStatus.SuccessfulOk, (int)closeResp.Operation);
+        await Task.Delay(50);
+        var job = jobs.Get(jobId)!;
+        Assert.Equal(JobState.Done, job.State);
+        Assert.Equal("photo", job.Type);
     }
 
     [Fact]

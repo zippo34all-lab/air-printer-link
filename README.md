@@ -1,12 +1,13 @@
 # Air Printer Link
 
 Лёгкое нативное Windows-приложение, которое делает локальные принтеры, подключённые к ПК,
-доступными для печати с **iPhone/iPad по AirPrint** через Wi-Fi. Написан с нуля на открытых
+доступными для печати с **iPhone/iPad по AirPrint** и **Android через IPP Everywhere/Mopria**
+по Wi-Fi. Написан с нуля на открытых
 стандартах — **проприетарный код не используется**.
 
 - **DNS-SD / Bonjour** (RFC 6763) — обнаружение принтера в сети;
 - **IPP** (RFC 8011) — приём задания печати;
-- рендеринг документа (PDF / Apple Raster URF / JPEG / PNG) в **спулер Windows**.
+- рендеринг документа (PDF / Apple Raster URF / PWG Raster / JPEG / PNG) в **спулер Windows**.
 
 ![Скриншот](docs/screenshot.png)
 
@@ -69,6 +70,7 @@ scripts\uninstall.ps1
 
 1. Откройте **Air Printer Link** → вкладка **Принтеры**, включите тумблер у нужного принтера.
 2. На iPhone/iPad в той же Wi-Fi: «Поделиться» → «Печать» → выберите принтер.
+3. На Android: включите системную службу печати / Mopria Print Service и выберите принтер в диалоге печати.
 
 ## Если iPhone видит принтер, но пишет «принтер отключён»
 
@@ -85,6 +87,7 @@ scripts\uninstall.ps1
 Диагностика без iPhone:
 ```powershell
 dns-sd -B "_ipp._tcp,_universal"      # анонс виден? (именно этот сабтип ищет iOS)
+dns-sd -B "_ipp._tcp,_print"          # IPP Everywhere / Android
 dns-sd -L "<имя принтера>" _ipp._tcp  # TXT-записи
 ```
 

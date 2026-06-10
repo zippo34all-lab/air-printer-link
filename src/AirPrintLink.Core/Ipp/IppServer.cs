@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AirPrintLink.Core.AirPrint;
 using AirPrintLink.Core.Jobs;
 using AirPrintLink.Core.Models;
@@ -15,6 +16,7 @@ public sealed class IppServer
     private readonly PrinterRegistry _printers;
     private readonly JobStore _jobs;
     private readonly ILogger? _log;
+    private readonly ConcurrentDictionary<int, string> _jobFormats = new();
 
     public IppServer(AppSettings settings, PrinterRegistry printers, JobStore jobs, ILogger? log = null)
     {
@@ -46,14 +48,16 @@ public sealed class IppServer
             return req.Operation switch
             {
                 IppOperation.GetPrinterAttributes => GetPrinterAttributes(req, printer, host),
-                IppOperation.ValidateJob => Base(req).ToBytes(),
+                IppOperation.ValidateJob => ValidateJob(req).ToBytes(),
                 IppOperation.IdentifyPrinter => Base(req).ToBytes(),
                 IppOperation.PrintJob => await PrintJobAsync(req, body, docOffset, printer, host, ct),
                 IppOperation.CreateJob => CreateJob(req, printer, host),
                 IppOperation.SendDocument => await SendDocumentAsync(req, body, docOffset, printer, host, ct),
+                IppOperation.CloseJob => CloseJob(req, printer, host),
                 IppOperation.GetJobAttributes => GetJobAttributes(req, printer, host),
                 IppOperation.GetJobs => GetJobs(req),
                 IppOperation.CancelJob => CancelJob(req),
+                IppOperation.CancelMyJobs => CancelMyJobs(req),
                 _ => Base(req, IppStatus.ServerErrorOperationNotSupported).ToBytes(),
             };
         }
@@ -71,9 +75,17 @@ public sealed class IppServer
         return resp.ToBytes();
     }
 
+    private IppResponse ValidateJob(IppRequest req)
+    {
+        var fmt = req.Find("document-format")?.AsString;
+        return DocumentFormatPolicy.IsAccepted(fmt, _settings)
+            ? Base(req)
+            : Base(req, IppStatus.ClientErrorDocumentFormatNotSupported);
+    }
+
     private async Task<byte[]> PrintJobAsync(IppRequest req, byte[] body, int docOffset, PrinterShare printer, string host, CancellationToken ct)
     {
-        var fmt = req.Find("document-format")?.AsString ?? "application/pdf";
+        var fmt = req.Find("document-format")?.AsString ?? DocumentFormatPolicy.Default(_settings);
         if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
             return RejectUnsupportedFormat(req, fmt);
 
@@ -94,7 +106,13 @@ public sealed class IppServer
 
     private byte[] CreateJob(IppRequest req, PrinterShare printer, string host)
     {
-        var job = _jobs.Create(printer, req.Find("job-name")?.AsString ?? "Document", SourceOf(req), "pdf");
+        var fmt = req.Find("document-format")?.AsString;
+        if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
+            return RejectUnsupportedFormat(req, fmt ?? "");
+
+        var effectiveFormat = string.IsNullOrWhiteSpace(fmt) ? DocumentFormatPolicy.Default(_settings) : fmt;
+        var job = _jobs.Create(printer, req.Find("job-name")?.AsString ?? "Document", SourceOf(req), TypeOf(effectiveFormat));
+        _jobFormats[job.Id] = effectiveFormat;
         var resp = Base(req);
         AddJobGroup(resp, job, printer, host);
         return resp.ToBytes();
@@ -107,12 +125,13 @@ public sealed class IppServer
         if (job is null)
             return Base(req, IppStatus.ClientErrorNotFound).ToBytes();
 
-        var fmt = req.Find("document-format")?.AsString ?? "application/pdf";
+        var fmt = req.Find("document-format")?.AsString ?? DocumentFormatPolicy.Default(_settings);
         if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
         {
             _jobs.Fail(jobId, FormatError(fmt));
             return RejectUnsupportedFormat(req, fmt);
         }
+        _jobFormats[jobId] = fmt;
 
         var doc = body.AsMemory(docOffset);
         if (doc.Length > 0)
@@ -123,6 +142,28 @@ public sealed class IppServer
         AddJobGroup(resp, job, printer, host);
         if (last)
             _ = _jobs.CloseJobAsync(jobId, fmt, CancellationToken.None); // outlives the HTTP request
+        return resp.ToBytes();
+    }
+
+    private byte[] CloseJob(IppRequest req, PrinterShare printer, string host)
+    {
+        var jobId = req.Find("job-id")?.AsInt ?? 0;
+        var job = _jobs.Get(jobId);
+        if (job is null)
+            return Base(req, IppStatus.ClientErrorNotFound).ToBytes();
+
+        var fmt = _jobFormats.TryGetValue(jobId, out var storedFormat)
+            ? storedFormat
+            : req.Find("document-format")?.AsString ?? DocumentFormatPolicy.Default(_settings);
+        if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
+        {
+            _jobs.Fail(jobId, FormatError(fmt));
+            return RejectUnsupportedFormat(req, fmt);
+        }
+
+        var resp = Base(req);
+        AddJobGroup(resp, job, printer, host);
+        _ = _jobs.CloseJobAsync(jobId, fmt, CancellationToken.None);
         return resp.ToBytes();
     }
 
@@ -148,6 +189,13 @@ public sealed class IppServer
     {
         var jobId = req.Find("job-id")?.AsInt ?? 0;
         _jobs.Cancel(jobId);
+        return Base(req).ToBytes();
+    }
+
+    private byte[] CancelMyJobs(IppRequest req)
+    {
+        foreach (var job in _jobs.List())
+            _jobs.Cancel(job.Id);
         return Base(req).ToBytes();
     }
 
