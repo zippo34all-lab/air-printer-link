@@ -1,0 +1,50 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{242FBA8E-D639-449F-B2E2-68CCF1CFFD90}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AirPrintLink.Core", "src\AirPrintLink.Core\AirPrintLink.Core.csproj", "{A193FDB4-EB06-4264-8B9F-A5FEC28E4A45}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AirPrintLink.Service", "src\AirPrintLink.Service\AirPrintLink.Service.csproj", "{C794596C-A616-4DBA-8067-6CACF26D1A65}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AirPrintLink.App", "src\AirPrintLink.App\AirPrintLink.App.csproj", "{31E84BBA-84AF-4E04-8AB5-8384C48678D1}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{F17205F8-2AB9-42F7-B57F-A3EA8E268B34}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AirPrintLink.Core.Tests", "tests\AirPrintLink.Core.Tests\AirPrintLink.Core.Tests.csproj", "{D1B82C77-6926-4A5B-A3A8-6F217665578F}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A193FDB4-EB06-4264-8B9F-A5FEC28E4A45}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A193FDB4-EB06-4264-8B9F-A5FEC28E4A45}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A193FDB4-EB06-4264-8B9F-A5FEC28E4A45}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A193FDB4-EB06-4264-8B9F-A5FEC28E4A45}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C794596C-A616-4DBA-8067-6CACF26D1A65}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C794596C-A616-4DBA-8067-6CACF26D1A65}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C794596C-A616-4DBA-8067-6CACF26D1A65}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C794596C-A616-4DBA-8067-6CACF26D1A65}.Release|Any CPU.Build.0 = Release|Any CPU
+		{31E84BBA-84AF-4E04-8AB5-8384C48678D1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{31E84BBA-84AF-4E04-8AB5-8384C48678D1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{31E84BBA-84AF-4E04-8AB5-8384C48678D1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{31E84BBA-84AF-4E04-8AB5-8384C48678D1}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D1B82C77-6926-4A5B-A3A8-6F217665578F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D1B82C77-6926-4A5B-A3A8-6F217665578F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D1B82C77-6926-4A5B-A3A8-6F217665578F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D1B82C77-6926-4A5B-A3A8-6F217665578F}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{A193FDB4-EB06-4264-8B9F-A5FEC28E4A45} = {242FBA8E-D639-449F-B2E2-68CCF1CFFD90}
+		{C794596C-A616-4DBA-8067-6CACF26D1A65} = {242FBA8E-D639-449F-B2E2-68CCF1CFFD90}
+		{31E84BBA-84AF-4E04-8AB5-8384C48678D1} = {242FBA8E-D639-449F-B2E2-68CCF1CFFD90}
+		{D1B82C77-6926-4A5B-A3A8-6F217665578F} = {F17205F8-2AB9-42F7-B57F-A3EA8E268B34}
+	EndGlobalSection
+EndGlobal

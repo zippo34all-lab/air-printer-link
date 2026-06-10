@@ -1,0 +1,11 @@
+<Project>
+  <!-- Product version (manually bumped, starts at 0.1.0).
+       The build date string lives in src/AirPrintLink.App/webui/version.json,
+       maintained by scripts/Set-BuildInfo.ps1 (yyyy.MM.dd, "-N" for repeat same-day builds). -->
+  <PropertyGroup>
+    <Version>0.2.0</Version>
+    <Authors>Denis Kulakov</Authors>
+    <Copyright>© 2026 Denis Kulakov · MIT License</Copyright>
+    <Product>Air Printer Link</Product>
+  </PropertyGroup>
+</Project>
