@@ -94,6 +94,23 @@ public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
         return Task.CompletedTask;
     }
 
+    public Task RefreshAsync(CancellationToken ct = default)
+    {
+        // Re-send unsolicited announcements for the existing profiles. This keeps iOS/Android caches
+        // warm without tearing down the responder, so a printer that has been advertised for days
+        // does not drop off the print sheet between actual changes.
+        if (_sd is null || _profiles.Count == 0)
+            return Task.CompletedTask;
+
+        foreach (var profile in _profiles)
+        {
+            try { _sd.Announce(profile); }
+            catch (Exception ex) { _log?.LogWarning(ex, "[mDNS] refresh announce failed for {Name}", profile.InstanceName); }
+        }
+        _log?.LogDebug("[mDNS] refreshed {Count} announcement(s)", _profiles.Count);
+        return Task.CompletedTask;
+    }
+
     public Task StopAsync(CancellationToken ct = default)
     {
         StopInternal();
