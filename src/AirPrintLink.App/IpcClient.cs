@@ -19,7 +19,20 @@ public sealed class IpcClient : IDisposable
     private CancellationTokenSource? _cts;
 
     public event Action<string>? LineReceived;
-    public bool Connected { get; private set; }
+    /// <summary>Raised when the pipe connects (true) or drops (false) — lets the UI show whether the service is reachable.</summary>
+    public event Action<bool>? ConnectedChanged;
+
+    private bool _connected;
+    public bool Connected
+    {
+        get => _connected;
+        private set
+        {
+            if (_connected == value) return;
+            _connected = value;
+            try { ConnectedChanged?.Invoke(value); } catch { }
+        }
+    }
 
     public void Start()
     {

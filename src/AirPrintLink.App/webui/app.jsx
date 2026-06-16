@@ -41,13 +41,15 @@ const I18N = {
   ru: {
     navPrinters: "Принтеры", navJobs: "Задания", navStatus: "Статус службы", navSettings: "Настройки",
     navInfo: "Сведения", about: "О программе", build: "сборка", serviceActive: "Служба активна",
-    servicePaused: "Приостановлено", minimize: "Свернуть", maximize: "Развернуть", close: "Закрыть",
+    servicePaused: "Приостановлено", serviceDown: "Служба недоступна",
+    minimize: "Свернуть", maximize: "Развернуть", close: "Закрыть",
     jobsTitle: "Задания",
   },
   en: {
     navPrinters: "Printers", navJobs: "Jobs", navStatus: "Service Status", navSettings: "Settings",
     navInfo: "Info", about: "About", build: "build", serviceActive: "Service active",
-    servicePaused: "Paused", minimize: "Minimize", maximize: "Maximize", close: "Close",
+    servicePaused: "Paused", serviceDown: "Service unavailable",
+    minimize: "Minimize", maximize: "Maximize", close: "Close",
     jobsTitle: "Jobs",
   },
 };
@@ -57,6 +59,7 @@ function App() {
   const [printers, setPrinters] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [status, setStatus] = useState(null);
+  const [connected, setConnected] = useState(true); // pipe link to the background service
   const [ver, setVer] = useState({ version: "0.1.0", build: "" });
   const [settings, setSettings] = useState({
     port: "631", mdns: "Managed", dpi: "300", autostart: true,
@@ -81,7 +84,8 @@ function App() {
   useEffect(() => {
     const b = window.bridge;
     fetch("version.json").then((r) => r.json()).then(setVer).catch(() => {});
-    (async () => {
+
+    const reload = async () => {
       try {
         let [pl, st, gs, jl] = await Promise.all([
           b.request("printers.list"), b.request("status.get"),
@@ -92,12 +96,20 @@ function App() {
         setStatus(st);
         setJobs(jl || []);
         setSettings((s) => withRequiredFormats({ ...s, ...gs, port: String(gs.port), dpi: String(gs.dpi) }));
-      } catch (e) { console.error("initial load failed", e); }
-    })();
+      } catch (e) { console.error("load failed", e); }
+    };
+    reload();
 
     b.on("jobs", (d) => setJobs(d || []));
     b.on("status", (d) => setStatus(d));
     b.on("log", (d) => setStatus((s) => (s ? { ...s, log: [...(s.log || []).slice(-79), d] } : s)));
+    // Host tells us when the background service drops or comes back. On reconnect, re-pull the
+    // snapshot so the UI stops showing stale state after the service was restarted.
+    b.on("conn", (d) => {
+      const up = !!(d && d.connected);
+      setConnected(up);
+      if (up) reload();
+    });
   }, []);
 
   // Slow, smooth wheel scrolling for the content pane (raw wheel deltas feel too fast in WebView2).
@@ -215,8 +227,8 @@ function App() {
             </div>
             <div className="spacer" />
             <div className="tb-pill">
-              <span className={"dot " + (running ? "ok" : "warn")} />
-              {running ? t("serviceActive") : t("servicePaused")}
+              <span className={"dot " + (!connected ? "warn" : running ? "ok" : "warn")} />
+              {!connected ? t("serviceDown") : running ? t("serviceActive") : t("servicePaused")}
               <span className="mono">· :{settings.port}</span>
             </div>
             <button className="tb-ico-btn" onClick={() => setTab("jobs")} title={t("jobsTitle")}>
@@ -226,7 +238,7 @@ function App() {
           <div className="content-scroll" key={tab}>
             {tab === "printers" && <PrintersView printers={printers} update={update} refresh={refresh} settings={settings} lang={lang} t={t} />}
             {tab === "jobs" && <JobsView jobs={jobs} lang={lang} />}
-            {tab === "status" && <StatusView status={status} toggleRunning={toggleRunning} lang={lang} />}
+            {tab === "status" && <StatusView status={status} toggleRunning={toggleRunning} lang={lang} connected={connected} />}
             {tab === "settings" && <SettingsView settings={settings} setSettings={setSettingsFn} theme={theme} setTheme={setTheme} ver={ver} lang={lang} systemLang={SYSTEM_LANG} langLabels={LANG_LABELS} />}
             {tab === "about" && <AboutView ver={ver} lang={lang} />}
           </div>

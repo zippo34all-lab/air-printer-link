@@ -54,6 +54,9 @@ const VIEW_I18N = {
     statusIntro: "Состояние фоновой службы Air Printer Link, анонса по сети и недавних событий.",
     stop: "Остановить",
     start: "Запустить",
+    serviceUnreachable: "Служба недоступна",
+    serviceUnreachableHint: "Фоновая служба остановлена или была завершена. Запустите её, чтобы возобновить обнаружение и печать.",
+    startService: "Запустить службу",
     printedToday: "Напечатано сегодня",
     activeJobs: "Активных заданий",
     sharedPrinters: "Расшарено принтеров",
@@ -131,6 +134,9 @@ const VIEW_I18N = {
     statusIntro: "Background service, network advertising, and recent events.",
     stop: "Stop",
     start: "Start",
+    serviceUnreachable: "Service unavailable",
+    serviceUnreachableHint: "The background service is stopped or was terminated. Start it to resume discovery and printing.",
+    startService: "Start service",
     printedToday: "Printed today",
     activeJobs: "Active jobs",
     sharedPrinters: "Shared printers",
@@ -345,7 +351,7 @@ function JobsView({ jobs, lang }) {
 }
 
 /* ---------------- Status ---------------- */
-function StatusView({ status, toggleRunning, lang }) {
+function StatusView({ status, toggleRunning, lang, connected = true }) {
   const s = status || { running: true, metrics: {}, kestrel: "—", mdnsActive: false, firewall: "", netInterface: "", log: [] };
   const m = s.metrics || { doneToday: 0, active: 0, shared: 0, total: 0 };
   const running = s.running;
@@ -358,10 +364,27 @@ function StatusView({ status, toggleRunning, lang }) {
           <h1>{vl(lang, "statusTitle")}</h1>
           <p>{vl(lang, "statusIntro")}</p>
         </div>
-        <button className={"btn" + (running ? "" : " primary")} onClick={toggleRunning}>
-          <Icon name={running ? "stop" : "play"} />{running ? vl(lang, "stop") : vl(lang, "start")}
-        </button>
+        {connected
+          ? <button className={"btn" + (running ? "" : " primary")} onClick={toggleRunning}>
+              <Icon name={running ? "stop" : "play"} />{running ? vl(lang, "stop") : vl(lang, "start")}
+            </button>
+          : <button className="btn primary" onClick={() => window.bridge.win("restart-service")}>
+              <Icon name="play" />{vl(lang, "startService")}
+            </button>}
       </div>
+
+      {!connected && (
+        <div className="card banner-warn">
+          <Icon name="pulse" className="ico" />
+          <div>
+            <div className="banner-title">{vl(lang, "serviceUnreachable")}</div>
+            <div className="banner-sub">{vl(lang, "serviceUnreachableHint")}</div>
+          </div>
+          <button className="btn primary" onClick={() => window.bridge.win("restart-service")}>
+            <Icon name="play" />{vl(lang, "startService")}
+          </button>
+        </div>
+      )}
 
       <div className="metrics">
         <div className="metric"><div className="mv">{m.doneToday || 0}</div><div className="ml">{vl(lang, "printedToday")}</div></div>

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using AirPrintLink.Core.Configuration;
@@ -78,6 +79,7 @@ public sealed class MainForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add(new ToolStripMenuItem("Открыть Air Printer Link", null, (_, _) => ShowWindow()));
         menu.Items.Add(_shareItem);
+        menu.Items.Add(new ToolStripMenuItem("Перезапустить службу", null, (_, _) => RestartService()));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("Выход", null, (_, _) => ExitApp()));
 
@@ -91,6 +93,7 @@ public sealed class MainForm : Form
         _tray.DoubleClick += (_, _) => ShowWindow();
 
         _ipc.LineReceived += OnIpcLine;
+        _ipc.ConnectedChanged += OnIpcConnectedChanged;
         Load += OnLoad;
         FormClosing += OnFormClosing;
         RestoreWindowBounds();
@@ -189,7 +192,50 @@ public sealed class MainForm : Form
             case "autostart-off":
                 Autostart.Disable();
                 break;
+            case "restart-service":
+                RestartService();
+                break;
         }
+    }
+
+    /// <summary>Notifies the web UI whether the background service is reachable over the pipe.</summary>
+    private void OnIpcConnectedChanged(bool connected)
+    {
+        if (!IsHandleCreated) return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                try
+                {
+                    _web.CoreWebView2?.PostWebMessageAsString(
+                        JsonSerializer.Serialize(new { @event = "conn", data = new { connected } }));
+                }
+                catch { }
+            });
+        }
+        catch { /* handle destroyed during shutdown */ }
+    }
+
+    /// <summary>
+    /// Starts/restarts the Windows service. The per-machine service can only be controlled by an
+    /// administrator, so this shells out elevated (UAC prompt). Used after the service was stopped
+    /// or killed (e.g. from Task Manager), when the in-app pause/resume can no longer reach it.
+    /// </summary>
+    private static void RestartService()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("cmd.exe", "/c net stop AirPrintLink & net start AirPrintLink")
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            };
+            Process.Start(psi);
+        }
+        catch { /* user declined the elevation prompt */ }
     }
 
     private void OnIpcLine(string line)
@@ -296,7 +342,7 @@ public sealed class MainForm : Form
     {
         try
         {
-            var p = Path.Combine(AppContext.BaseDirectory, "appicon.ico");
+            var p = Path.Combine(AppContext.BaseDirectory, "airprinterlink.ico");
             return File.Exists(p) ? new Icon(p) : null;
         }
         catch { return null; }

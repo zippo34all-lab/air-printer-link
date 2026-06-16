@@ -10,6 +10,7 @@
     <RootNamespace>AirPrintLink.App</RootNamespace>
     <AssemblyName>AirPrintLink</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>airprinterlink.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
 
@@ -23,6 +24,10 @@
 
   <ItemGroup>
     <Content Include="webui\**\*.*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <!-- Also copy the icon next to the exe so the window/tray can load it at runtime. -->
+    <Content Include="airprinterlink.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
