@@ -12,7 +12,11 @@ public sealed class UiJob
     public string State { get; set; } = "pend";
     public int Progress { get; set; }
     public string Error { get; set; } = "";
-    public string Time { get; set; } = "";
+
+    /// <summary>Job creation time as Unix epoch milliseconds (UTC). The UI formats "x ago" itself,
+    /// localized and re-rendered on a timer — sending a preformatted string froze the value and
+    /// could not be translated.</summary>
+    public long CreatedAtMs { get; set; }
 }
 
 public sealed class UiMetrics
@@ -38,7 +42,6 @@ public sealed class UiStatus
     public UiMetrics Metrics { get; set; } = new();
     public string Kestrel { get; set; } = "";
     public bool MdnsActive { get; set; }
-    public string MdnsText { get; set; } = "";
     public string Firewall { get; set; } = "";
     public string NetInterface { get; set; } = "";
     public List<UiLogLine> Log { get; set; } = new();

@@ -158,7 +158,6 @@ public sealed class IpcDispatcher
             },
             Kestrel = _state.Running ? $"0.0.0.0:{port} · POST /ipp/print" : "—",
             MdnsActive = _state.Running && shared > 0,
-            MdnsText = _state.Running ? $"Анонсируется · {shared} принтер." : "Не анонсируется",
             Firewall = $"TCP {port} · UDP 5353",
             NetInterface = $"{net.Name} · {net.Ip}",
             Log = _log.Recent().Select(l => new UiLogLine
@@ -188,7 +187,7 @@ public sealed class IpcDispatcher
         },
         Progress = j.Progress,
         Error = j.Error ?? "",
-        Time = RelativeTime(j.CreatedAt),
+        CreatedAtMs = j.CreatedAt.ToUnixTimeMilliseconds(),
     };
 
     private void Persist()
@@ -196,15 +195,5 @@ public sealed class IpcDispatcher
         _config.Printers = _registry.All.ToList();
         try { ConfigStore.Save(_config); }
         catch { /* config persistence is best-effort */ }
-    }
-
-    private static string RelativeTime(DateTimeOffset t)
-    {
-        var d = DateTimeOffset.Now - t;
-        if (d.TotalSeconds < 10) return "сейчас";
-        if (d.TotalMinutes < 1) return $"{(int)d.TotalSeconds} с назад";
-        if (d.TotalMinutes < 60) return $"{(int)d.TotalMinutes} мин назад";
-        if (d.TotalHours < 24) return $"{(int)d.TotalHours} ч назад";
-        return t.LocalDateTime.ToString("dd.MM HH:mm");
     }
 }

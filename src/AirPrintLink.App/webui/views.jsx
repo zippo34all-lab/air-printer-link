@@ -31,6 +31,7 @@ const VIEW_I18N = {
     noPrinters: "Принтеры не найдены",
     noPrintersHint: "Нажмите «Обновить», чтобы пересканировать систему.",
     advertised: "Анонсируется",
+    notAdvertised: "Не анонсируется",
     notShared: "Не расшарен",
     shareName: "Имя для общего доступа (ty)",
     location: "Расположение (note)",
@@ -107,6 +108,7 @@ const VIEW_I18N = {
     noPrinters: "No printers found",
     noPrintersHint: "Click Refresh to scan the system again.",
     advertised: "Advertised",
+    notAdvertised: "Not advertised",
     notShared: "Not shared",
     shareName: "Share name (ty)",
     location: "Location (note)",
@@ -182,6 +184,31 @@ const vl = (lang, key) => (VIEW_I18N[lang] && VIEW_I18N[lang][key]) || VIEW_I18N
 const vf = (lang, key, values) => Object.entries(values).reduce(
   (s, [k, v]) => s.replaceAll(`{${k}}`, v || "—"),
   vl(lang, key));
+
+// Localized "x ago" from an absolute epoch-ms timestamp. Computed in the UI (not the service) so
+// it stays in the current language and re-renders over time instead of freezing at the last push.
+function timeAgo(ms, lang) {
+  if (!ms) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (sec < 10) return lang === "ru" ? "сейчас" : "just now";
+  if (sec < 60) return lang === "ru" ? `${sec} с назад` : `${sec} s ago`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return lang === "ru" ? `${min} мин назад` : `${min} min ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return lang === "ru" ? `${hr} ч назад` : `${hr} h ago`;
+  const d = new Date(ms), p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// Localized plural for the printer count shown in the mDNS status line.
+function printersWord(n, lang) {
+  if (lang !== "ru") return n === 1 ? "printer" : "printers";
+  const a = Math.abs(n) % 100, b = a % 10;
+  if (a > 10 && a < 20) return "принтеров";
+  if (b === 1) return "принтер";
+  if (b >= 2 && b <= 4) return "принтера";
+  return "принтеров";
+}
 
 /* ---------------- Printers ---------------- */
 function PrintersView({ printers, update, refresh, settings, lang }) {
@@ -267,6 +294,13 @@ function PrintersView({ printers, update, refresh, settings, lang }) {
 
 /* ---------------- Jobs ---------------- */
 function JobsView({ jobs, lang }) {
+  // Re-render periodically so the "x ago" labels keep advancing even when no new job events arrive.
+  const [, tick] = React.useState(0);
+  React.useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 15000);
+    return () => clearInterval(t);
+  }, []);
+
   if (!jobs || jobs.length === 0) {
     return (
       <div className="page fade">
@@ -301,7 +335,7 @@ function JobsView({ jobs, lang }) {
               {j.state === "proc"
                 ? <div className="progress"><i style={{ width: j.progress + "%" }} /></div>
                 : <Badge kind={j.state}>{{ done: vl(lang, "done"), pend: vl(lang, "pending"), fail: vl(lang, "error") }[j.state]}</Badge>}
-              <div className="job-time">{j.state === "proc" ? `${vl(lang, "processing")} · ${j.progress}%` : j.time}</div>
+              <div className="job-time">{j.state === "proc" ? `${vl(lang, "processing")} · ${j.progress}%` : timeAgo(j.createdAtMs, lang)}</div>
             </div>
           </div>
         ))}
@@ -312,7 +346,7 @@ function JobsView({ jobs, lang }) {
 
 /* ---------------- Status ---------------- */
 function StatusView({ status, toggleRunning, lang }) {
-  const s = status || { running: true, metrics: {}, kestrel: "—", mdnsActive: false, mdnsText: "—", firewall: "", netInterface: "", log: [] };
+  const s = status || { running: true, metrics: {}, kestrel: "—", mdnsActive: false, firewall: "", netInterface: "", log: [] };
   const m = s.metrics || { doneToday: 0, active: 0, shared: 0, total: 0 };
   const running = s.running;
   const logClass = (lvl) => lvl === "warning" || lvl === "error" ? "wn" : "ac";
@@ -347,7 +381,7 @@ function StatusView({ status, toggleRunning, lang }) {
         </div>
         <div className="kv">
           <div className="kl"><Icon name="wifi" className="ico" />mDNS / Bonjour</div>
-          <div className="kr">{s.mdnsActive && <span className="dot ok" />}{s.mdnsText}</div>
+          <div className="kr">{s.mdnsActive && <span className="dot ok" />}{s.mdnsActive ? `${vl(lang, "advertised")} · ${m.shared || 0} ${printersWord(m.shared || 0, lang)}` : vl(lang, "notAdvertised")}</div>
         </div>
         <div className="kv">
           <div className="kl"><Icon name="globe" className="ico" />{vl(lang, "networkInterface")}</div>
