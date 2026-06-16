@@ -20,7 +20,7 @@ if (-not $Version) {
 }
 
 if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
-    throw "WiX not found. Install: dotnet tool install --global wix --version 5.0.2; wix extension add -g WixToolset.Firewall.wixext/5.0.2"
+    throw "WiX not found. Install: dotnet tool install --global wix --version 5.0.2; then add extensions: wix extension add -g WixToolset.Firewall.wixext/5.0.2; wix extension add -g WixToolset.UI.wixext/5.0.2; wix extension add -g WixToolset.Util.wixext/5.0.2"
 }
 if (-not (Test-Path "$Dist\Service\AirPrintLink.Service.exe")) {
     throw "Publish output not found at $Dist. Run scripts\publish.ps1 first."
@@ -28,5 +28,6 @@ if (-not (Test-Path "$Dist\Service\AirPrintLink.Service.exe")) {
 
 $distPath = (Resolve-Path $Dist).Path
 $out = Join-Path $distPath "AirPrinterLink-$Version.msi"
-wix build $Wxs -d "DistDir=$distPath" -d "ProductVersion=$Version" -ext WixToolset.Firewall.wixext -o $out
+wix build $Wxs -d "DistDir=$distPath" -d "ProductVersion=$Version" `
+    -ext WixToolset.Firewall.wixext -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -o $out
 Write-Host "MSI: $out" -ForegroundColor Green

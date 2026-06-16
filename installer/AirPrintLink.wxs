@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
 
   <Package Name="Air Printer Link"
            Manufacturer="Denis Kulakov"
@@ -11,6 +13,15 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Air Printer Link is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- Installer UI: welcome → license → choose folder → confirm → progress → finish window. -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLDIR" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)license.rtf" />
+
+    <!-- App icon shown in Add/Remove Programs and on the shortcuts. -->
+    <Icon Id="AppIcon" SourceFile="$(var.DistDir)\App\airprinterlink.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/zippo34all-lab/air-printer-link" />
+
     <!-- Self-contained publish output (run scripts\publish.ps1 first). -->
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLDIR" Name="Air Printer Link">
@@ -19,6 +30,7 @@
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
 
     <!-- The service executable: registers the Windows service and the firewall rules. -->
     <ComponentGroup Id="ServiceExe" Directory="ServiceDir">
@@ -29,7 +41,14 @@
         </File>
         <ServiceInstall Id="Svc" Name="AirPrintLink" DisplayName="Air Printer Link"
                         Description="Shares local printers to iPhone/iPad via AirPrint (IPP + Bonjour/mDNS)."
-                        Type="ownProcess" Start="auto" ErrorControl="normal" />
+                        Type="ownProcess" Start="auto" ErrorControl="normal">
+          <!-- Auto-restart the service if it crashes or is terminated (e.g. killed from Task Manager). -->
+          <util:ServiceConfig FirstFailureActionType="restart"
+                              SecondFailureActionType="restart"
+                              ThirdFailureActionType="restart"
+                              RestartServiceDelayInSeconds="5"
+                              ResetPeriodInDays="1" />
+        </ServiceInstall>
         <ServiceControl Id="SvcCtl" Name="AirPrintLink" Start="install" Stop="both" Remove="uninstall" Wait="no" />
       </Component>
     </ComponentGroup>
@@ -45,11 +64,17 @@
       <Files Include="$(var.DistDir)\App\**" />
     </ComponentGroup>
 
-    <!-- Start Menu shortcut. -->
+    <!-- Start Menu + Desktop shortcuts. -->
     <ComponentGroup Id="ShortcutGroup" Directory="ProgramMenuFolder">
       <Component Id="AppShortcut" Guid="*">
-        <Shortcut Id="AppLnk" Name="Air Printer Link" Target="[AppDir]AirPrintLink.exe" WorkingDirectory="AppDir" />
+        <Shortcut Id="AppLnk" Name="Air Printer Link" Target="[AppDir]AirPrintLink.exe" WorkingDirectory="AppDir" Icon="AppIcon" />
         <RegistryValue Root="HKCU" Key="Software\AirPrintLink" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+    <ComponentGroup Id="DesktopShortcutGroup" Directory="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="*">
+        <Shortcut Id="DesktopLnk" Name="Air Printer Link" Target="[AppDir]AirPrintLink.exe" WorkingDirectory="AppDir" Icon="AppIcon" />
+        <RegistryValue Root="HKCU" Key="Software\AirPrintLink" Name="desktop" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
@@ -58,6 +83,7 @@
       <ComponentGroupRef Id="ServiceRest" />
       <ComponentGroupRef Id="AppFiles" />
       <ComponentGroupRef Id="ShortcutGroup" />
+      <ComponentGroupRef Id="DesktopShortcutGroup" />
     </Feature>
   </Package>
 </Wix>
