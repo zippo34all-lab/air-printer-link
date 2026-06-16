@@ -51,7 +51,7 @@ scripts\publish.ps1        # ставит штамп сборки + self-contain
 scripts\build-msi.ps1      # MSI в .\dist (нужен WiX v5, см. шапку скрипта)
 
 # Установка (от администратора): через MSI…
-msiexec /i dist\AirPrinterLink-0.2.0.msi
+msiexec /i dist\AirPrinterLink-0.2.1.msi
 # …или скриптом
 scripts\install.ps1        # служба + фаервол (TCP 631 / UDP 5353, все профили) + ярлык
 scripts\uninstall.ps1
