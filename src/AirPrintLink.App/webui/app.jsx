@@ -184,7 +184,7 @@ function App() {
       <ResizeEdges />
       <div className="titlebar" onMouseDown={(e) => { if (e.target.closest(".wincontrols")) return; window.bridge.win("drag"); }}>
         <div className="brand">
-          <span className="logo"><Icon name="wifi" /></span>
+          <span className="logo"><img src="appicon.png" alt="" /></span>
           Air Printer Link
         </div>
         <div className="spacer" />

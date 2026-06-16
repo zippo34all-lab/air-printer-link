@@ -16,6 +16,8 @@
     <!-- Installer UI: welcome → license → choose folder → confirm → progress → finish window. -->
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLDIR" />
     <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)license.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(sys.SOURCEFILEDIR)banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(sys.SOURCEFILEDIR)dialog.bmp" />
 
     <!-- App icon shown in Add/Remove Programs and on the shortcuts. -->
     <Icon Id="AppIcon" SourceFile="$(var.DistDir)\App\airprinterlink.ico" />

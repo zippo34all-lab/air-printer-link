@@ -558,7 +558,7 @@ function AboutView({ ver, lang }) {
   return (
     <div className="page fade">
       <div className="about-hero">
-        <span className="about-logo"><Icon name="wifi" /></span>
+        <span className="about-logo"><img src="appicon.png" alt="" /></span>
         <div>
           <div className="about-name">Air Printer Link</div>
           <div className="about-ver">

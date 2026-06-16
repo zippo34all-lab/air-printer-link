@@ -614,3 +614,9 @@ body {
 .card.banner-warn .banner-title { font-weight: 650; }
 .card.banner-warn .banner-sub { font-size: 12px; opacity: .75; margin-top: 2px; }
 .card.banner-warn .btn { margin-left: auto; flex: none; }
+
+/* Brand marks use the real app icon image (it already has its own rounded blue tile). */
+.titlebar .brand .logo:has(img) { background: none; box-shadow: none; }
+.titlebar .brand .logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.about-logo:has(img) { background: none; box-shadow: none; }
+.about-logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
