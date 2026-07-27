@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\AirPrintLink.Core\AirPrintLink.Core.csproj" />
+    <ProjectReference Include="..\..\src\AirPrintLink.Service\AirPrintLink.Service.csproj" />
   </ItemGroup>
 
 </Project>

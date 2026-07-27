@@ -30,29 +30,52 @@ Product language and UI text support Russian and English. The default UI languag
 
 ## Current Important State
 
-Latest known commit at handoff: `003f7f2 Add Android printing and UI localization`.
+Current release target: `0.2.3` (mDNS reliability, correct copy handling, and bounded print-pipeline memory).
 
-That commit includes the first Android / IPP Everywhere compatibility iteration and UI localization:
+mDNS reliability:
 
-- Added `DocumentFormatPolicy` as the single source of truth for advertised/accepted document formats.
-- PDF/JPEG/PNG follow settings; URF is always enabled because iOS uses it as an AirPrint capability signal.
-- `image/pwg-raster` is now implemented and always enabled because Android / IPP Everywhere clients commonly require it.
-- DNS-SD TXT and IPP `document-format-supported` now use the same policy.
-- Added `PwgRasterDecoder` for the common PWG Raster subset (`RaS2` compressed / `RaS3` raw, chunked 8-bit sRGB/RGB/gray).
-- mDNS now advertises `_ipp._tcp` with AirPrint `_universal` and IPP Everywhere `_print` subtypes, plus `_printer._tcp` on port `0`.
-- IPP capabilities now include `ipp-everywhere`, PWG Raster attributes, `Close-Job`, and `Cancel-My-Jobs`.
-- IPP `PrintJob` and `SendDocument` reject disabled/unsupported formats with `client-error-document-format-not-supported` (`0x040A`).
-- Existing jobs rejected in `SendDocument` are marked failed with an error message visible in the UI.
-- Job progress now flows through `JobStore` events to the UI.
-- Settings UI shows URF as a locked AirPrint-required format and PWG Raster as a locked Android-required format.
-- Added `Settings.Language` (`system`, `ru`, `en`) and a UI language selector.
-- About / printer copy now mentions iPhone, iPad, macOS, and Android.
+- `MdnsHostedService` refreshes managed advertisements every minute and recreates the managed
+  responder every ten refreshes so a silently stopped receive loop cannot leave printers invisible
+  indefinitely.
+- Failed advertise/refresh operations trigger immediate advertiser replacement.
+- Managed Makaretu cleanup explicitly releases its private unicast clients and detaches the package's
+  static `NetworkChange.NetworkAddressChanged` subscription. This is intentionally tied to the
+  currently pinned Makaretu 0.27 implementation and must be reviewed if that package is upgraded.
+- Bonjour fallback monitors its `dns-sd` child processes, re-registers exited processes, and drains
+  redirected output so the processes cannot block on full pipes.
 
-Current uncommitted state after portable build work:
+Copies and collation:
 
-- `scripts/build-portable.ps1` was added to produce a self-contained portable ZIP.
-- `src/AirPrintLink.App/webui/version.json` was stamped to build `2026.06.10-2`.
-- Portable output currently exists under `dist/AirPrinterLink-portable-0.2.0-2026.06.10-2-win-x64/` and `.zip`.
+- IPP `copies` is parsed for `Print-Job` and `Create-Job` / `Send-Document`, normalized to `1..99`,
+  stored in `PrintJobInfo`, and returned in job responses.
+- `SpoolPrinter` uses native driver copies with collation when supported. If the driver reports a
+  lower `MaximumCopies`, it replays the document as complete software-collated copy passes.
+- AirPrint TXT now advertises `Copies=T` and `Collate=T`.
+- Cancelling a job interrupts waits, rendering, and software copy passes between pages.
+
+Memory and resource bounds:
+
+- `WindowsPrintProcessor` serializes render/spool pipelines so multiple large jobs cannot rasterize
+  concurrently inside one service process.
+- PDF, URF, and PWG Raster pages are decoded lazily and disposed after the printer consumes each page;
+  the service no longer keeps every page bitmap for a document in a `List<Bitmap>`.
+- PDF input is opened as a stream instead of first duplicating it with `ReadAllBytes`; image and raster
+  decoders also use bounded streaming paths and enforce per-page pixel limits.
+- IPP request bodies are capped at 512 MiB. Chunked bodies spill to a temporary file before a final
+  exact-size allocation, and large uploads are serialized.
+- `JobStore` removes completed document files, cleans orphaned numeric job directories on startup,
+  bounds retained job history, makes `Close-Job` single-flight, and cleans per-job IPP format state.
+- IPC push notifications coalesce `jobs`, `status`, and `log` updates per client instead of allowing
+  an unbounded queue.
+- The service uses workstation GC (`ServerGarbageCollection=false`) to avoid server-GC heap overhead
+  for this desktop/service workload.
+
+Release validation for this change set:
+
+- Core test suite: 55 passed.
+- Full Release solution build succeeds.
+- JSX files parse successfully with the bundled Babel runtime.
+- The known non-fatal `MSB3277` warning about `WindowsBase` via WebView2 WPF references remains.
 
 ## Commands
 
@@ -146,6 +169,7 @@ IPP:
 - Printer capabilities are filled by `IppPrinterAttributes.Fill`.
 - Keep AirPrint / IPP Everywhere capability claims aligned with actual processing support.
 - Android clients may use `Create-Job` -> `Send-Document` -> `Close-Job`; `IppServer` keeps per-job document format state for that flow.
+- Job copy counts flow through both direct `Print-Job` and staged `Create-Job` / `Send-Document`.
 - Word/Docs/WPS on Android generally render documents to PDF or raster before submitting to IPP. The service does not need to accept raw `.docx` for normal mobile printing.
 
 mDNS:
@@ -156,15 +180,17 @@ mDNS:
 - Managed mDNS advertises `_ipp._tcp` with explicit `_universal._sub._ipp._tcp` and `_print._sub._ipp._tcp` PTRs, plus `_printer._tcp` port `0`.
 - Bonjour fallback registers `_ipp._tcp,_universal,_print` and `_printer._tcp`.
 - Managed mDNS sanitizes non-ASCII names; Bonjour keeps UTF-8.
+- Managed advertisements are health-checked every minute and the responder is periodically recycled.
 
 Printing:
 
-- `WindowsPrintProcessor` detects PDF, URF, PWG Raster, JPEG, PNG and renders to bitmaps.
+- `WindowsPrintProcessor` detects PDF, URF, PWG Raster, JPEG, PNG and runs one render/spool pipeline at a time.
 - PDF uses `Windows.Data.Pdf`.
 - URF uses the local `UrfDecoder`.
 - PWG Raster uses the local `PwgRasterDecoder`.
 - Images use `System.Drawing`.
-- `SpoolPrinter` sends rendered pages to a Windows printer via `PrintDocument`.
+- `SpoolPrinter` consumes and disposes rendered pages lazily through `PrintDocument`.
+- Native driver copies are preferred; complete software-collated passes are the fallback.
 
 UI:
 
@@ -197,9 +223,10 @@ UI:
 
 ## Good Next Work
 
-- Repository hygiene: `.gitignore` is in place and `bin/`, `obj/`, `dist/` are untracked (done).
-- Version hygiene: align `Directory.Build.props`, README examples, `build-msi.ps1`, and MSI output naming around the current product version.
+- Validate `0.2.3` on real iOS/Android clients and multiple printer drivers, especially copy/collation
+  behavior and printer visibility across network changes and long uptime.
+- Monitor transient working-set peaks for 600 DPI jobs. The pipeline is now bounded by page rather
+  than document count, but a single high-resolution raster page can still be large.
 - Improve diagnostics for firewall/service reachability from the UI.
 - Consider stricter behavior for unknown IPP resource paths; currently printer resolution intentionally falls back softly.
 - Resolve or suppress the WebView2/WindowsBase build warning if it becomes noisy in CI.
-- Decide whether to commit portable packaging (`scripts/build-portable.ps1`) and the stamped `version.json`, or regenerate/revert build stamp before the next source commit.

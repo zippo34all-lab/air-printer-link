@@ -8,7 +8,11 @@ using AirPrintLink.Core.Models;
 using AirPrintLink.Core.Printing;
 using AirPrintLink.Service;
 
+const long MaxIppRequestBytes = 512L * 1024 * 1024;
+const long LargeIppRequestBytes = 1024L * 1024;
+
 var builder = WebApplication.CreateBuilder(args);
+var largeUploadGate = new SemaphoreSlim(1, 1);
 
 // Run as a Windows service in production; a no-op when launched from a console.
 builder.Host.UseWindowsService(o => o.ServiceName = "AirPrintLink");
@@ -64,7 +68,7 @@ builder.WebHost.ConfigureKestrel(k =>
     // iOS generates raster data on the fly and pauses mid-upload; the default minimum body
     // data rate (240 B/s after 5 s grace) aborts Send-Document. Print jobs can also be large.
     k.Limits.MinRequestBodyDataRate = null;
-    k.Limits.MaxRequestBodySize = null;
+    k.Limits.MaxRequestBodySize = MaxIppRequestBytes;
     k.Limits.KeepAliveTimeout = TimeSpan.FromMinutes(5);
 });
 
@@ -75,10 +79,35 @@ app.MapGet("/", () => Results.Text("AirPrint Link service is running.", "text/pl
 // IPP endpoint: iOS POSTs binary IPP to the printer's resource path (e.g. /ipp/print).
 app.MapPost("/{**path}", async (HttpContext ctx, IppServer ipp, string? path) =>
 {
-    using var ms = new MemoryStream();
+    var serializeUpload = ctx.Request.ContentLength is null or > LargeIppRequestBytes;
+    var gateTaken = false;
+    byte[] body;
+    byte[] responseBytes;
     try
     {
-        await ctx.Request.Body.CopyToAsync(ms, ctx.RequestAborted);
+        if (serializeUpload)
+        {
+            await largeUploadGate.WaitAsync(ctx.RequestAborted);
+            gateTaken = true;
+        }
+
+        body = await ReadRequestBodyAsync(ctx.Request, MaxIppRequestBytes, ctx.RequestAborted);
+        // Keep the admission slot until HandleAsync has persisted the document. This prevents a
+        // second large upload from allocating while the first request body is still live.
+        responseBytes = await ipp.HandleAsync(path ?? "", body, ctx.Request.Host.Host, ctx.RequestAborted);
+        body = null!; // release the potentially large array before admitting the next upload
+    }
+    catch (IppRequestTooLargeException ex)
+    {
+        app.Logger.LogWarning("[IPP] rejected oversized request body: {Bytes} bytes", ex.ObservedBytes);
+        ctx.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+        return;
+    }
+    catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+    {
+        app.Logger.LogWarning("[IPP] Kestrel rejected an oversized request body");
+        ctx.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+        return;
     }
     catch (Exception ex)
     {
@@ -87,7 +116,12 @@ app.MapPost("/{**path}", async (HttpContext ctx, IppServer ipp, string? path) =>
         ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
         return;
     }
-    var responseBytes = await ipp.HandleAsync(path ?? "", ms.ToArray(), ctx.Request.Host.Host, ctx.RequestAborted);
+    finally
+    {
+        if (gateTaken)
+            largeUploadGate.Release();
+    }
+
     ctx.Response.ContentType = "application/ipp";
     ctx.Response.Headers.CacheControl = "no-cache";
     // Explicit length (no chunked encoding) — keeps strict IPP clients (iOS/CUPS) happy.
@@ -96,3 +130,50 @@ app.MapPost("/{**path}", async (HttpContext ctx, IppServer ipp, string? path) =>
 });
 
 app.Run();
+
+static async Task<byte[]> ReadRequestBodyAsync(HttpRequest request, long maxBytes, CancellationToken ct)
+{
+    if (request.ContentLength is long contentLength)
+    {
+        if (contentLength > maxBytes || contentLength > int.MaxValue)
+            throw new IppRequestTooLargeException(contentLength);
+
+        var body = GC.AllocateUninitializedArray<byte>((int)contentLength);
+        await request.Body.ReadExactlyAsync(body, ct);
+        return body;
+    }
+
+    // Chunked IPP uploads are uncommon, but still keep them bounded without MemoryStream's growth
+    // buffer plus ToArray duplicate. A delete-on-close temporary file lets us allocate exactly once
+    // after the final length is known.
+    var tempPath = Path.Combine(Path.GetTempPath(), $"AirPrintLink-request-{Guid.NewGuid():N}.tmp");
+    await using var temp = new FileStream(
+        tempPath,
+        FileMode.CreateNew,
+        FileAccess.ReadWrite,
+        FileShare.None,
+        bufferSize: 64 * 1024,
+        FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);
+    var buffer = new byte[64 * 1024];
+    long total = 0;
+    while (true)
+    {
+        var read = await request.Body.ReadAsync(buffer, ct);
+        if (read == 0)
+            break;
+        total += read;
+        if (total > maxBytes || total > int.MaxValue)
+            throw new IppRequestTooLargeException(total);
+        await temp.WriteAsync(buffer.AsMemory(0, read), ct);
+    }
+
+    var result = GC.AllocateUninitializedArray<byte>((int)total);
+    temp.Position = 0;
+    await temp.ReadExactlyAsync(result, ct);
+    return result;
+}
+
+sealed class IppRequestTooLargeException(long observedBytes) : Exception
+{
+    public long ObservedBytes { get; } = observedBytes;
+}

@@ -1,4 +1,7 @@
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Reflection;
 using AirPrintLink.Core.Net;
 using Makaretu.Dns;
 using Microsoft.Extensions.Logging;
@@ -14,6 +17,15 @@ public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
     private const string IppServiceName = "_ipp._tcp";
     private const string PrinterServiceName = "_printer._tcp";
     private static readonly string[] IppSubtypes = { "_universal", "_print" };
+    private static readonly MethodInfo? MakaretuNetworkChangedMethod = typeof(MulticastService)
+        .GetMethod("OnNetworkAddressChanged", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? MakaretuClientField = typeof(MulticastService)
+        .GetField("client", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? MakaretuUnicastClientIp4Field = typeof(MulticastService)
+        .GetField("unicastClientIp4", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? MakaretuUnicastClientIp6Field = typeof(MulticastService)
+        .GetField("unicastClientIp6", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static int _reflectionWarningLogged;
 
     private readonly ILogger? _log;
     private MulticastService? _mdns;
@@ -24,6 +36,7 @@ public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
 
     public Task AdvertiseAsync(IReadOnlyList<AdvertisedPrinter> printers, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         StopInternal();
 
         if (printers.Count == 0)
@@ -47,8 +60,10 @@ public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
         var hostLabel = "apl-" + Printing.WindowsPrinters.Slug(Environment.MachineName);
         var hostName = new DomainName(hostLabel, "local");
 
+        List<Exception>? profileFailures = null;
         foreach (var p in printers)
         {
+            ct.ThrowIfCancellationRequested();
             try
             {
                 // Makaretu rejects non-ASCII on the wire — romanize names for the managed path.
@@ -79,14 +94,51 @@ public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
             catch (Exception ex)
             {
                 _log?.LogError(ex, "[mDNS] failed to advertise {Name}", p.InstanceName);
+                (profileFailures ??= new()).Add(ex);
             }
         }
 
-        try { _mdns.Start(); }
-        catch (Exception ex) { _log?.LogError(ex, "[mDNS] multicast start failed"); }
+        var expectedProfiles = printers.Count * 2;
+        if (profileFailures is not null || _profiles.Count != expectedProfiles)
+        {
+            var failures = profileFailures ?? new List<Exception>();
+            if (_profiles.Count != expectedProfiles)
+            {
+                failures.Add(new InvalidOperationException(
+                    $"Created {_profiles.Count} of {expectedProfiles} required DNS-SD profiles."));
+            }
+            StopInternal();
+            throw new AggregateException("Failed to build the complete mDNS advertisement set.", failures);
+        }
+
+        var mdns = _mdns;
+        try
+        {
+            mdns.Start();
+
+            // Makaretu 0.27.0 catches socket setup failures inside Start(), leaving its private
+            // client null and making every later Announce a silent no-op. Detect that state so the
+            // hosted-service recovery loop can replace the responder instead of reporting success.
+            if (MakaretuClientField is not null && MakaretuClientField.GetValue(mdns) is null)
+                throw new InvalidOperationException("Makaretu multicast sockets were not created.");
+        }
+        catch (Exception ex)
+        {
+            _log?.LogError(ex, "[mDNS] multicast start failed");
+            DetachMakaretuNetworkChangeHandler(mdns);
+            StopInternal();
+            throw;
+        }
+
+        // Makaretu 0.27.0 subscribes every MulticastService to this static event in Start(), but
+        // never unsubscribes in Stop()/Dispose(). Re-advertising would therefore root every old
+        // responder forever and a later NIC change could even resurrect its disposed sockets.
+        // MdnsHostedService already owns network-change handling, so detach the library handler.
+        DetachMakaretuNetworkChangeHandler(mdns);
 
         foreach (var profile in _profiles)
         {
+            ct.ThrowIfCancellationRequested();
             try { _sd.Announce(profile); }
             catch (Exception ex) { _log?.LogWarning(ex, "[mDNS] announce failed for {Name}", profile.InstanceName); }
         }
@@ -96,17 +148,28 @@ public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
 
     public Task RefreshAsync(CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+
         // Re-send unsolicited announcements for the existing profiles. This keeps iOS/Android caches
         // warm without tearing down the responder, so a printer that has been advertised for days
         // does not drop off the print sheet between actual changes.
         if (_sd is null || _profiles.Count == 0)
             return Task.CompletedTask;
 
+        List<Exception>? failures = null;
         foreach (var profile in _profiles)
         {
+            ct.ThrowIfCancellationRequested();
             try { _sd.Announce(profile); }
-            catch (Exception ex) { _log?.LogWarning(ex, "[mDNS] refresh announce failed for {Name}", profile.InstanceName); }
+            catch (Exception ex)
+            {
+                _log?.LogWarning(ex, "[mDNS] refresh announce failed for {Name}", profile.InstanceName);
+                (failures ??= new()).Add(ex);
+            }
         }
+        if (failures is not null)
+            throw new AggregateException("One or more mDNS refresh announcements failed.", failures);
+
         _log?.LogDebug("[mDNS] refreshed {Count} announcement(s)", _profiles.Count);
         return Task.CompletedTask;
     }
@@ -119,16 +182,26 @@ public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
 
     private void StopInternal()
     {
+        var sd = _sd;
+        var mdns = _mdns;
+        _sd = null;
+        _mdns = null;
+
         foreach (var profile in _profiles)
         {
-            try { _sd?.Unadvertise(profile); } catch { /* best effort */ }
+            try { sd?.Unadvertise(profile); } catch { /* best effort */ }
         }
         _profiles.Clear();
-        _sd?.Dispose();
-        _sd = null;
-        _mdns?.Stop();
-        _mdns?.Dispose();
-        _mdns = null;
+
+        try { sd?.Dispose(); } catch { /* best effort */ }
+        if (mdns is not null)
+        {
+            // Defensive repeat in case Start() subscribed after a partial failure.
+            DetachMakaretuNetworkChangeHandler(mdns);
+            try { mdns.Stop(); } catch { /* best effort */ }
+            DisposeMakaretuUnicastClients(mdns);
+            try { mdns.Dispose(); } catch { /* best effort */ }
+        }
     }
 
     public ValueTask DisposeAsync()
@@ -171,5 +244,89 @@ public sealed class MakaretuMdnsAdvertiser : IMdnsAdvertiser
             Name = $"{subtype}._sub.{profile.QualifiedServiceName}",
             DomainName = profile.FullyQualifiedName,
         });
+    }
+
+    private void DetachMakaretuNetworkChangeHandler(MulticastService mdns)
+    {
+        Exception? failure = null;
+        if (TryDetachMakaretuNetworkChangeHandler(mdns, out failure))
+            return;
+
+        // The workaround is tied to the pinned 0.27.0 dependency. If that package changes,
+        // keep advertising and emit one actionable warning rather than failing the service.
+        if (Interlocked.Exchange(ref _reflectionWarningLogged, 1) == 0)
+        {
+            _log?.LogWarning(failure,
+                "[mDNS] could not detach Makaretu's network-change handler; old responders may be retained");
+        }
+    }
+
+    internal static bool TryDetachMakaretuNetworkChangeHandler(
+        MulticastService mdns, out Exception? failure)
+    {
+        try
+        {
+            if (MakaretuNetworkChangedMethod is null)
+                throw new MissingMethodException(typeof(MulticastService).FullName, "OnNetworkAddressChanged");
+
+            var handler = (NetworkAddressChangedEventHandler)MakaretuNetworkChangedMethod.CreateDelegate(
+                typeof(NetworkAddressChangedEventHandler), mdns);
+            NetworkChange.NetworkAddressChanged -= handler;
+            failure = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+            return false;
+        }
+    }
+
+    private void DisposeMakaretuUnicastClients(MulticastService mdns)
+    {
+        Exception? failure = null;
+        if (TryDisposeMakaretuUnicastClients(mdns, out failure))
+            return;
+
+        if (Interlocked.Exchange(ref _reflectionWarningLogged, 1) == 0)
+        {
+            _log?.LogWarning(failure,
+                "[mDNS] could not close Makaretu's unicast sockets; responder handles may be retained");
+        }
+    }
+
+    internal static bool TryDisposeMakaretuUnicastClients(
+        MulticastService mdns, out Exception? failure)
+    {
+        var failures = new List<Exception>();
+        foreach (var field in new[] { MakaretuUnicastClientIp4Field, MakaretuUnicastClientIp6Field })
+        {
+            if (field is null)
+            {
+                failures.Add(new MissingFieldException(
+                    typeof(MulticastService).FullName, "unicastClientIp4/unicastClientIp6"));
+                continue;
+            }
+
+            try
+            {
+                if (field.GetValue(mdns) is UdpClient client)
+                    client.Dispose();
+                field.SetValue(mdns, null);
+            }
+            catch (Exception ex)
+            {
+                failures.Add(ex);
+            }
+        }
+
+        if (failures.Count == 0)
+        {
+            failure = null;
+            return true;
+        }
+
+        failure = new AggregateException("Failed to dispose Makaretu unicast sockets.", failures);
+        return false;
     }
 }

@@ -35,6 +35,8 @@ public class AirPrintTxtBuilderTests
 
         Assert.Equal("1", Get(txt, "txtvers"));
         Assert.Equal("document", Get(txt, "kind"));
+        Assert.Equal("T", Get(txt, "Copies"));
+        Assert.Equal("T", Get(txt, "Collate"));
     }
 
     [Fact]

@@ -53,4 +53,41 @@ public class SpoolPrinterTests
             if (File.Exists(outPath)) File.Delete(outPath);
         }
     }
+
+    [Fact]
+    public async Task Lazy_Page_Factory_Is_Consumed_Sequentially_By_One_PrintDocument()
+    {
+        const string printer = "Microsoft Print to PDF";
+        var installed = PrinterSettings.InstalledPrinters.Cast<string>().ToList();
+        Assert.True(installed.Contains(printer), $"'{printer}' not installed; available: {string.Join(", ", installed)}");
+
+        var outPath = Path.Combine(Path.GetTempPath(), "aplink_lazy_" + Guid.NewGuid().ToString("N") + ".pdf");
+        var requested = new List<int>();
+        try
+        {
+            SpoolPrinter.PrintOwnedPages(
+                printer,
+                pageCount: 3,
+                index =>
+                {
+                    requested.Add(index);
+                    var bitmap = new Bitmap(120, 160);
+                    using var graphics = Graphics.FromImage(bitmap);
+                    graphics.Clear(Color.White);
+                    graphics.DrawString($"Page {index + 1}", SystemFonts.DefaultFont, Brushes.Black, 10, 10);
+                    return bitmap;
+                },
+                new PrintOptions { PrintToFile = outPath, Color = true });
+
+            for (int i = 0; i < 50 && (!File.Exists(outPath) || new FileInfo(outPath).Length == 0); i++)
+                await Task.Delay(100);
+
+            Assert.Equal(new[] { 0, 1, 2 }, requested);
+            Assert.True(File.Exists(outPath) && new FileInfo(outPath).Length > 0);
+        }
+        finally
+        {
+            if (File.Exists(outPath)) File.Delete(outPath);
+        }
+    }
 }

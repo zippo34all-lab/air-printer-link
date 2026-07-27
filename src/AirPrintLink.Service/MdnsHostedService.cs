@@ -15,37 +15,94 @@ namespace AirPrintLink.Service;
 public sealed class MdnsHostedService : IHostedService
 {
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan DebounceInterval = TimeSpan.FromMilliseconds(1200);
+    private const int ResponderRestartEveryRefreshes = 10;
 
     private readonly AppSettings _settings;
     private readonly PrinterRegistry _registry;
     private readonly RuntimeState _state;
     private readonly ILogger<MdnsHostedService> _log;
     private readonly ILoggerFactory _loggerFactory;
+    private readonly Func<string, ILogger?, IMdnsAdvertiser> _advertiserFactory;
+    private readonly Func<HashSet<string>> _currentLan;
+    private readonly TimeSpan _refreshInterval;
+    private readonly TimeSpan _debounceInterval;
+    private readonly int _restartEveryRefreshes;
     private IMdnsAdvertiser? _advertiser;
 
     // Serializes advertise/refresh so periodic ticks, network events and UI changes don't race on
     // the responder sockets.
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _lifecycleGate = new();
     // Snapshot of the LAN IPv4 set we last advertised; a change means our A-records went stale.
     private HashSet<string> _lastLan = new();
+    private int _advertisedCount;
+    private int _refreshesSinceRestart;
     private CancellationTokenSource? _lifetime;
     private Task? _refreshLoop;
     private CancellationTokenSource? _debounce;
+    private readonly HashSet<Task> _debounceTasks = new();
+    private bool _stopping;
 
     public MdnsHostedService(AppSettings settings, PrinterRegistry registry, RuntimeState state,
         ILogger<MdnsHostedService> log, ILoggerFactory loggerFactory)
+        : this(settings, registry, state, log, loggerFactory,
+            static (mechanism, mdnsLog) => MdnsAdvertiserFactory.Create(mechanism, mdnsLog),
+            CurrentLan, RefreshInterval, DebounceInterval, ResponderRestartEveryRefreshes)
+    {
+    }
+
+    internal MdnsHostedService(AppSettings settings, PrinterRegistry registry, RuntimeState state,
+        ILogger<MdnsHostedService> log, ILoggerFactory loggerFactory,
+        Func<string, ILogger?, IMdnsAdvertiser> advertiserFactory,
+        Func<HashSet<string>> currentLan,
+        TimeSpan refreshInterval,
+        TimeSpan debounceInterval,
+        int restartEveryRefreshes)
     {
         _settings = settings;
         _registry = registry;
         _state = state;
         _log = log;
         _loggerFactory = loggerFactory;
+        _advertiserFactory = advertiserFactory;
+        _currentLan = currentLan;
+        _refreshInterval = refreshInterval > TimeSpan.Zero
+            ? refreshInterval
+            : throw new ArgumentOutOfRangeException(nameof(refreshInterval));
+        _debounceInterval = debounceInterval >= TimeSpan.Zero
+            ? debounceInterval
+            : throw new ArgumentOutOfRangeException(nameof(debounceInterval));
+        _restartEveryRefreshes = restartEveryRefreshes > 0
+            ? restartEveryRefreshes
+            : throw new ArgumentOutOfRangeException(nameof(restartEveryRefreshes));
     }
 
     public async Task StartAsync(CancellationToken ct)
     {
-        _advertiser = MdnsAdvertiserFactory.Create(_settings.Mdns, _loggerFactory.CreateLogger("Mdns"));
-        await AdvertiseAsync(ct);
+        lock (_lifecycleGate)
+        {
+            _stopping = false;
+            _lifetime = new CancellationTokenSource();
+        }
+
+        try
+        {
+            _advertiser = CreateAdvertiser();
+            await AdvertiseAsync(ct);
+        }
+        catch
+        {
+            if (_advertiser is not null)
+            {
+                try { await StopAndDisposeAsync(_advertiser, CancellationToken.None); }
+                catch (Exception ex) { _log.LogWarning(ex, "[mDNS] failed to clean up after startup failure"); }
+                _advertiser = null;
+            }
+            _lifetime.Dispose();
+            _lifetime = null;
+            throw;
+        }
 
         _registry.Changed += OnChanged;
         _state.Changed += OnChanged;
@@ -54,16 +111,33 @@ public sealed class MdnsHostedService : IHostedService
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
         NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
 
-        _lifetime = new CancellationTokenSource();
-        _refreshLoop = Task.Run(() => RefreshLoopAsync(_lifetime.Token));
+        var lifetime = _lifetime;
+        _refreshLoop = Task.Run(() => RefreshLoopAsync(lifetime.Token));
     }
 
     /// <summary>Full (re)advertise: tears down and rebinds the responder with current addresses.</summary>
     private async Task AdvertiseAsync(CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
-        try { await AdvertiseCoreAsync(ct); }
+        try { await AdvertiseWithRecoveryCoreAsync(ct); }
         finally { _gate.Release(); }
+    }
+
+    private async Task AdvertiseWithRecoveryCoreAsync(CancellationToken ct)
+    {
+        try
+        {
+            await AdvertiseCoreAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "[mDNS] advertise failed; recreating responder");
+            await ReplaceAdvertiserCoreAsync(ct);
+        }
     }
 
     private async Task AdvertiseCoreAsync(CancellationToken ct)
@@ -74,36 +148,109 @@ public sealed class MdnsHostedService : IHostedService
             Port: _settings.Port,
             Txt: AirPrintTxtBuilder.Build(p, _settings, host: null, port: _settings.Port))).ToList();
 
-        _lastLan = CurrentLan();
-        await _advertiser!.AdvertiseAsync(ads, ct);
+        var currentLan = _currentLan();
+        var advertiser = _advertiser
+            ?? throw new InvalidOperationException("The mDNS advertiser has not been created.");
+        await advertiser.AdvertiseAsync(ads, ct);
+
+        // Only publish the snapshot after AdvertiseAsync succeeds. Otherwise the next reconcile
+        // must still see the responder as unhealthy and retry a full replacement.
+        _lastLan = currentLan;
+        _advertisedCount = ads.Count;
+        _refreshesSinceRestart = 0;
         _log.LogInformation("[mDNS] advertising {Count} printer(s) on port {Port} via {Mechanism}",
             ads.Count, _settings.Port, _settings.Mdns);
     }
 
-    /// <summary>Periodic keep-alive: re-advertise if our LAN addresses changed, else cheap re-announce.</summary>
+    /// <summary>
+    /// Periodic keep-alive. A lightweight announce refreshes client caches; a bounded full restart
+    /// also repairs a Makaretu receive loop that can die silently after a transient socket error.
+    /// </summary>
     private async Task ReconcileAsync(CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            var current = CurrentLan();
+            var current = _currentLan();
+            if (_advertiser is null)
+            {
+                _log.LogWarning("[mDNS] advertiser is unavailable; recreating");
+                await ReplaceAdvertiserCoreAsync(ct);
+                return;
+            }
+
             if (!current.SetEquals(_lastLan))
             {
                 _log.LogInformation("[mDNS] LAN addresses changed [{Old}] -> [{New}]; re-advertising",
                     Join(_lastLan), Join(current));
-                await AdvertiseCoreAsync(ct);
+                await AdvertiseWithRecoveryCoreAsync(ct);
             }
-            else if (_advertiser is not null)
+            else if (UsesManagedResponder &&
+                _advertisedCount > 0 &&
+                ++_refreshesSinceRestart >= _restartEveryRefreshes)
             {
-                await _advertiser.RefreshAsync(ct);
+                _log.LogInformation(
+                    "[mDNS] periodically recycling responder after {Refreshes} refresh interval(s)",
+                    _refreshesSinceRestart);
+                await ReplaceAdvertiserCoreAsync(ct);
+            }
+            else
+            {
+                try
+                {
+                    await _advertiser.RefreshAsync(ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "[mDNS] refresh failed; recreating responder");
+                    await ReplaceAdvertiserCoreAsync(ct);
+                }
             }
         }
         finally { _gate.Release(); }
     }
 
+    internal Task ReconcileOnceAsync(CancellationToken ct = default) => ReconcileAsync(ct);
+
+    private async Task ReplaceAdvertiserCoreAsync(CancellationToken ct)
+    {
+        var previous = _advertiser;
+        _advertiser = null;
+        if (previous is not null)
+        {
+            try { await StopAndDisposeAsync(previous, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { _log.LogWarning(ex, "[mDNS] failed to dispose old responder"); }
+        }
+
+        var replacement = CreateAdvertiser();
+        _advertiser = replacement;
+        try
+        {
+            await AdvertiseCoreAsync(ct);
+        }
+        catch
+        {
+            _advertiser = null;
+            try { await StopAndDisposeAsync(replacement, CancellationToken.None); }
+            catch (Exception ex) { _log.LogWarning(ex, "[mDNS] failed to dispose replacement responder"); }
+            throw;
+        }
+    }
+
+    private IMdnsAdvertiser CreateAdvertiser() =>
+        _advertiserFactory(_settings.Mdns, _loggerFactory.CreateLogger("Mdns"));
+
+    private bool UsesManagedResponder =>
+        !string.Equals(_settings.Mdns, MdnsAdvertiserFactory.Bonjour, StringComparison.OrdinalIgnoreCase);
+
     private async Task RefreshLoopAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(RefreshInterval);
+        using var timer = new PeriodicTimer(_refreshInterval);
         try
         {
             while (await timer.WaitForNextTickAsync(ct))
@@ -136,41 +283,129 @@ public sealed class MdnsHostedService : IHostedService
     {
         // Re-advertising rebinds the responder sockets — debounce so bursts (typing a share name,
         // an adapter renegotiating its address) collapse into a single re-advertise.
-        _debounce?.Cancel();
-        var cts = _debounce = new CancellationTokenSource();
-        _ = Task.Run(async () =>
+        CancellationTokenSource? previous;
+        CancellationTokenSource cts;
+        lock (_lifecycleGate)
         {
-            try
+            if (_stopping || _lifetime is null)
+                return;
+
+            previous = _debounce;
+            cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            _debounce = cts;
+            var task = RunDebouncedReadvertiseAsync(reason, cts);
+            _debounceTasks.Add(task);
+            _ = task.ContinueWith(completed =>
             {
-                await Task.Delay(1200, cts.Token);
-                await AdvertiseAsync(CancellationToken.None);
-                _log.LogInformation("[mDNS] re-advertised ({Reason})", reason);
+                lock (_lifecycleGate)
+                    _debounceTasks.Remove(completed);
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
+        try { previous?.Cancel(); }
+        catch (ObjectDisposedException) { /* its task completed between the lock and cancellation */ }
+    }
+
+    private async Task RunDebouncedReadvertiseAsync(string reason, CancellationTokenSource cts)
+    {
+        try
+        {
+            await Task.Delay(_debounceInterval, cts.Token);
+            await AdvertiseAsync(cts.Token);
+            _log.LogInformation("[mDNS] re-advertised ({Reason})", reason);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            /* superseded by a newer change or shutting down */
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "[mDNS] re-advertise failed ({Reason})", reason);
+        }
+        finally
+        {
+            lock (_lifecycleGate)
+            {
+                if (ReferenceEquals(_debounce, cts))
+                    _debounce = null;
             }
-            catch (OperationCanceledException) { /* superseded by a newer change */ }
-            catch (Exception ex) { _log.LogError(ex, "[mDNS] re-advertise failed ({Reason})", reason); }
-        });
+            cts.Dispose();
+        }
     }
 
     public async Task StopAsync(CancellationToken ct)
     {
+        lock (_lifecycleGate)
+            _stopping = true;
+
         _registry.Changed -= OnChanged;
         _state.Changed -= OnChanged;
         NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
         NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
 
-        _debounce?.Cancel();
-        _lifetime?.Cancel();
-        if (_refreshLoop is not null)
+        CancellationTokenSource? debounce;
+        CancellationTokenSource? lifetime;
+        Task[] debounceTasks;
+        Task? refreshLoop;
+        lock (_lifecycleGate)
         {
-            try { await _refreshLoop; } catch { /* best effort on shutdown */ }
+            debounce = _debounce;
+            debounceTasks = _debounceTasks.ToArray();
+            lifetime = _lifetime;
+            refreshLoop = _refreshLoop;
         }
 
-        if (_advertiser is not null)
+        try { debounce?.Cancel(); } catch (ObjectDisposedException) { /* already completed */ }
+        lifetime?.Cancel();
+
+        if (debounceTasks.Length > 0)
         {
-            await _advertiser.StopAsync(ct);
-            await _advertiser.DisposeAsync();
+            try { await Task.WhenAll(debounceTasks); } catch { /* best effort on shutdown */ }
         }
-        _lifetime?.Dispose();
-        _gate.Dispose();
+        if (refreshLoop is not null)
+        {
+            try { await refreshLoop; } catch { /* best effort on shutdown */ }
+        }
+
+        // A debounce task may already have passed its delay when shutdown begins. Waiting above
+        // and then taking the same gate guarantees it cannot advertise again after disposal.
+        try
+        {
+            await _gate.WaitAsync(CancellationToken.None);
+            try
+            {
+                var advertiser = _advertiser;
+                _advertiser = null;
+                if (advertiser is not null)
+                    await StopAndDisposeAsync(advertiser, ct);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+        finally
+        {
+            lifetime?.Dispose();
+            lock (_lifecycleGate)
+            {
+                _lifetime = null;
+                _refreshLoop = null;
+                _debounce = null;
+                _debounceTasks.Clear();
+            }
+        }
+    }
+
+    private static async Task StopAndDisposeAsync(IMdnsAdvertiser advertiser, CancellationToken ct)
+    {
+        try
+        {
+            await advertiser.StopAsync(ct);
+        }
+        finally
+        {
+            await advertiser.DisposeAsync();
+        }
     }
 }

@@ -13,49 +13,62 @@ namespace AirPrintLink.Core.Tests;
 
 public class IppServerTests
 {
-    private static byte[] BuildRequest(IppOperation op, (IppTag tag, string name, object val)[] opAttrs, byte[]? doc = null, int requestId = 1)
+    private static byte[] BuildRequest(
+        IppOperation op,
+        (IppTag tag, string name, object val)[] opAttrs,
+        byte[]? doc = null,
+        int requestId = 1,
+        (IppTag tag, string name, object val)[]? jobAttrs = null)
     {
         using var ms = new MemoryStream();
         void U16(int v) { Span<byte> b = stackalloc byte[2]; BinaryPrimitives.WriteUInt16BigEndian(b, (ushort)v); ms.Write(b); }
         void I32(int v) { Span<byte> b = stackalloc byte[4]; BinaryPrimitives.WriteInt32BigEndian(b, v); ms.Write(b); }
+        void WriteGroup(IppTag delimiter, (IppTag tag, string name, object val)[] attrs)
+        {
+            ms.WriteByte((byte)delimiter);
+            foreach (var (tag, name, val) in attrs)
+            {
+                ms.WriteByte((byte)tag);
+                var n = Encoding.UTF8.GetBytes(name); U16(n.Length); ms.Write(n);
+                if (val is int i && tag is IppTag.Integer or IppTag.Enum)
+                {
+                    U16(4);
+                    I32(i);
+                }
+                else if (val is bool b && tag == IppTag.Boolean)
+                {
+                    U16(1);
+                    ms.WriteByte(b ? (byte)1 : (byte)0);
+                }
+                else
+                {
+                    var v = Encoding.UTF8.GetBytes(val.ToString() ?? "");
+                    U16(v.Length);
+                    ms.Write(v);
+                }
+            }
+        }
 
         ms.WriteByte(2); ms.WriteByte(0);
         Span<byte> o = stackalloc byte[2]; BinaryPrimitives.WriteInt16BigEndian(o, (short)op); ms.Write(o);
         Span<byte> r = stackalloc byte[4]; BinaryPrimitives.WriteInt32BigEndian(r, requestId); ms.Write(r);
 
-        ms.WriteByte((byte)IppTag.OperationAttributes);
-        foreach (var (tag, name, val) in opAttrs)
-        {
-            ms.WriteByte((byte)tag);
-            var n = Encoding.UTF8.GetBytes(name); U16(n.Length); ms.Write(n);
-            if (val is int i && tag is IppTag.Integer or IppTag.Enum)
-            {
-                U16(4);
-                I32(i);
-            }
-            else if (val is bool b && tag == IppTag.Boolean)
-            {
-                U16(1);
-                ms.WriteByte(b ? (byte)1 : (byte)0);
-            }
-            else
-            {
-                var v = Encoding.UTF8.GetBytes(val.ToString() ?? "");
-                U16(v.Length);
-                ms.Write(v);
-            }
-        }
+        WriteGroup(IppTag.OperationAttributes, opAttrs);
+        if (jobAttrs is { Length: > 0 })
+            WriteGroup(IppTag.JobAttributes, jobAttrs);
         ms.WriteByte((byte)IppTag.EndOfAttributes);
         if (doc is not null) ms.Write(doc);
         return ms.ToArray();
     }
 
-    private static (IppServer server, JobStore jobs) NewServer(AppSettings? settings = null)
+    private static (IppServer server, JobStore jobs) NewServer(
+        AppSettings? settings = null,
+        IPrintProcessor? processor = null)
     {
         settings ??= new AppSettings { Port = 6310 };
         settings.Port = 6310;
         var registry = new PrinterRegistry(new[] { DemoData.DemoPrinter() });
-        var jobs = new JobStore(new NullPrintProcessor(),
+        var jobs = new JobStore(processor ?? new NullPrintProcessor(),
             Path.Combine(Path.GetTempPath(), "aplink_jobs_" + Guid.NewGuid().ToString("N")));
         return (new IppServer(settings, registry, jobs), jobs);
     }
@@ -134,6 +147,34 @@ public class IppServerTests
     }
 
     [Fact]
+    public async Task PrintJob_Preserves_Copies_Through_Processor()
+    {
+        var processor = new CapturingPrintProcessor();
+        var (server, jobs) = NewServer(processor: processor);
+        var request = BuildRequest(
+            IppOperation.PrintJob,
+            BaseOpAttrs
+                .Append((IppTag.MimeMediaType, "document-format", "application/pdf"))
+                .Append((IppTag.NameWithoutLanguage, "job-name", "Four copies.pdf"))
+                .ToArray(),
+            Encoding.ASCII.GetBytes("%PDF-1.4\nfake pdf body"),
+            jobAttrs:
+            [
+                (IppTag.Integer, "copies", 4),
+            ]);
+
+        var response = IppReader.Parse(
+            await server.HandleAsync("ipp/print", request, "host", default),
+            out _);
+
+        Assert.Equal((int)IppStatus.SuccessfulOk, (int)response.Operation);
+        Assert.Equal(4, response.Find("copies")!.AsInt);
+        var jobId = response.Find("job-id")!.AsInt!.Value;
+        Assert.Equal(4, jobs.Get(jobId)!.Copies);
+        Assert.Equal(4, await processor.Copies.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
     public async Task PrintJob_Disabled_Format_Returns_NotSupported_And_DoesNotCreateJob()
     {
         var settings = new AppSettings { Port = 6310 };
@@ -209,6 +250,43 @@ public class IppServerTests
     }
 
     [Fact]
+    public async Task CreateJob_SendDocument_Preserves_Copies_Through_Processor()
+    {
+        var processor = new CapturingPrintProcessor();
+        var (server, jobs) = NewServer(processor: processor);
+        var createRequest = BuildRequest(
+            IppOperation.CreateJob,
+            BaseOpAttrs
+                .Append((IppTag.MimeMediaType, "document-format", "application/pdf"))
+                .Append((IppTag.NameWithoutLanguage, "job-name", "Three copies.pdf"))
+                .ToArray(),
+            jobAttrs:
+            [
+                (IppTag.Integer, "copies", 3),
+            ]);
+        var createResponse = IppReader.Parse(
+            await server.HandleAsync("ipp/print", createRequest, "host", default),
+            out _);
+        var jobId = createResponse.Find("job-id")!.AsInt!.Value;
+
+        var sendRequest = BuildRequest(
+            IppOperation.SendDocument,
+            BaseOpAttrs
+                .Append((IppTag.Integer, "job-id", jobId))
+                .Append((IppTag.MimeMediaType, "document-format", "application/pdf"))
+                .ToArray(),
+            Encoding.ASCII.GetBytes("%PDF-1.4\nfake pdf body"));
+        var sendResponse = IppReader.Parse(
+            await server.HandleAsync("ipp/print", sendRequest, "host", default),
+            out _);
+
+        Assert.Equal((int)IppStatus.SuccessfulOk, (int)sendResponse.Operation);
+        Assert.Equal(3, sendResponse.Find("copies")!.AsInt);
+        Assert.Equal(3, jobs.Get(jobId)!.Copies);
+        Assert.Equal(3, await processor.Copies.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
     public async Task Unsupported_Operation_Returns_NotSupported_Status()
     {
         var (server, _) = NewServer();
@@ -217,5 +295,25 @@ public class IppServerTests
 
         var resp = IppReader.Parse(await server.HandleAsync("ipp/print", req, "host", default), out _);
         Assert.Equal((int)IppStatus.ServerErrorOperationNotSupported, (int)resp.Operation);
+    }
+
+    private sealed class CapturingPrintProcessor : IPrintProcessor
+    {
+        private readonly TaskCompletionSource<int> _copies =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<int> Copies => _copies.Task;
+
+        public Task ProcessAsync(
+            PrintJobInfo job,
+            string documentPath,
+            string documentFormat,
+            PrinterShare printer,
+            Action<PrintJobInfo> progress,
+            CancellationToken ct)
+        {
+            _copies.TrySetResult(job.Copies);
+            return Task.CompletedTask;
+        }
     }
 }

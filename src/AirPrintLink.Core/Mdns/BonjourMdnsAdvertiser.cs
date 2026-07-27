@@ -17,11 +17,14 @@ public sealed class BonjourMdnsAdvertiser : IMdnsAdvertiser
 
     public Task AdvertiseAsync(IReadOnlyList<AdvertisedPrinter> printers, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        var snapshot = printers.ToArray();
         StopInternal();
-        _lastPrinters = printers;
+        _lastPrinters = snapshot;
 
-        foreach (var p in printers)
+        foreach (var p in snapshot)
         {
+            ct.ThrowIfCancellationRequested();
             StartRegistration(p, "_ipp._tcp,_universal,_print", p.Port);
             // IPP Everywhere legacy flagship service. Port 0 means LPD is intentionally unsupported.
             StartRegistration(p, "_printer._tcp", 0);
@@ -32,12 +35,18 @@ public sealed class BonjourMdnsAdvertiser : IMdnsAdvertiser
 
     public Task RefreshAsync(CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+
         // dns-sd keeps its registration alive for the lifetime of the child process, so normally
         // there is nothing to refresh. But if a process died (crash, network reset), the printer
         // stops being advertised — re-register the whole set in that case.
-        if (_lastPrinters.Count > 0 && _procs.Any(p => SafeHasExited(p)))
+        var expectedProcesses = _lastPrinters.Count * 2;
+        if (_lastPrinters.Count > 0 &&
+            (_procs.Count != expectedProcesses || _procs.Any(SafeHasExited)))
         {
-            _log?.LogInformation("[mDNS/Bonjour] a dns-sd registration exited — re-registering");
+            _log?.LogInformation(
+                "[mDNS/Bonjour] registration set unhealthy ({Running}/{Expected}) — re-registering",
+                _procs.Count(p => !SafeHasExited(p)), expectedProcesses);
             return AdvertiseAsync(_lastPrinters, ct);
         }
         return Task.CompletedTask;
@@ -57,14 +66,18 @@ public sealed class BonjourMdnsAdvertiser : IMdnsAdvertiser
 
     private void StopInternal()
     {
+        _lastPrinters = Array.Empty<AdvertisedPrinter>();
         foreach (var proc in _procs)
         {
             try
             {
                 if (!proc.HasExited) proc.Kill(entireProcessTree: true);
-                proc.Dispose();
             }
             catch { /* best effort */ }
+            finally
+            {
+                try { proc.Dispose(); } catch { /* best effort */ }
+            }
         }
         _procs.Clear();
     }
@@ -98,6 +111,26 @@ public sealed class BonjourMdnsAdvertiser : IMdnsAdvertiser
             var proc = Process.Start(psi);
             if (proc is not null)
             {
+                // A redirected stream that is never consumed eventually fills its pipe and blocks
+                // dns-sd. Drain both streams for the entire child lifetime.
+                try
+                {
+                    proc.OutputDataReceived += static (_, _) => { };
+                    proc.ErrorDataReceived += static (_, _) => { };
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                }
+                catch
+                {
+                    try
+                    {
+                        if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+                    }
+                    catch { /* best effort */ }
+                    proc.Dispose();
+                    throw;
+                }
+
                 _procs.Add(proc);
                 _log?.LogInformation("[mDNS/Bonjour] dns-sd -R {Name} {RegType} :{Port}",
                     p.InstanceName, regType, port);

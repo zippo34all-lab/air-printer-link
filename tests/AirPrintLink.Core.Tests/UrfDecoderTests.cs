@@ -95,5 +95,39 @@ public class UrfDecoderTests
             Assert.Equal(Color.FromArgb(255, 255, 255), Strip(bmp.GetPixel(x, 0)));
     }
 
+    [Fact]
+    public void DecodePages_Streams_From_File_And_Releases_It_On_Early_Dispose()
+    {
+        var ms = new MemoryStream();
+        ms.Write(UrfHeader(1, 1));
+        ms.WriteByte(0);
+        ms.WriteByte(0);
+        ms.Write(new byte[] { 1, 2, 3 });
+        var path = Path.Combine(Path.GetTempPath(), "aplink_urf_" + Guid.NewGuid().ToString("N"));
+        File.WriteAllBytes(path, ms.ToArray());
+        try
+        {
+            using (var pages = UrfDecoder.DecodePages(path).GetEnumerator())
+            {
+                Assert.True(pages.MoveNext());
+                using var page = pages.Current;
+                Assert.Equal(Color.FromArgb(1, 2, 3), Strip(page.GetPixel(0, 0)));
+            }
+
+            File.Delete(path);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Rejects_Page_Dimensions_Above_Memory_Limit()
+    {
+        Assert.Throws<InvalidDataException>(() => UrfDecoder.Decode(UrfHeader(20_001, 1)));
+    }
+
     private static Color Strip(Color c) => Color.FromArgb(c.R, c.G, c.B);
 }

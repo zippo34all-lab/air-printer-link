@@ -42,6 +42,7 @@ public sealed class IppServer
 
         var printer = _printers.ResolveByPath(path) ?? DemoData.DemoPrinter();
         _log?.LogInformation("[IPP] {Op} req#{Id} path=/{Path} -> {Printer}", req.Operation, req.RequestId, path.Trim('/'), printer.Name);
+        PruneJobFormats();
 
         try
         {
@@ -89,7 +90,12 @@ public sealed class IppServer
         if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
             return RejectUnsupportedFormat(req, fmt);
 
-        var job = _jobs.Create(printer, req.Find("job-name")?.AsString ?? "Document", SourceOf(req), TypeOf(fmt));
+        var job = _jobs.Create(
+            printer,
+            req.Find("job-name")?.AsString ?? "Document",
+            SourceOf(req),
+            TypeOf(fmt),
+            CopiesOf(req));
 
         var doc = body.AsMemory(docOffset);
         if (doc.Length > 0)
@@ -111,7 +117,12 @@ public sealed class IppServer
             return RejectUnsupportedFormat(req, fmt ?? "");
 
         var effectiveFormat = string.IsNullOrWhiteSpace(fmt) ? DocumentFormatPolicy.Default(_settings) : fmt;
-        var job = _jobs.Create(printer, req.Find("job-name")?.AsString ?? "Document", SourceOf(req), TypeOf(effectiveFormat));
+        var job = _jobs.Create(
+            printer,
+            req.Find("job-name")?.AsString ?? "Document",
+            SourceOf(req),
+            TypeOf(effectiveFormat),
+            CopiesOf(req));
         _jobFormats[job.Id] = effectiveFormat;
         var resp = Base(req);
         AddJobGroup(resp, job, printer, host);
@@ -129,6 +140,7 @@ public sealed class IppServer
         if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
         {
             _jobs.Fail(jobId, FormatError(fmt));
+            _jobFormats.TryRemove(jobId, out _);
             return RejectUnsupportedFormat(req, fmt);
         }
         _jobFormats[jobId] = fmt;
@@ -141,7 +153,10 @@ public sealed class IppServer
         var resp = Base(req);
         AddJobGroup(resp, job, printer, host);
         if (last)
+        {
+            _jobFormats.TryRemove(jobId, out _);
             _ = _jobs.CloseJobAsync(jobId, fmt, CancellationToken.None); // outlives the HTTP request
+        }
         return resp.ToBytes();
     }
 
@@ -155,6 +170,7 @@ public sealed class IppServer
         var fmt = _jobFormats.TryGetValue(jobId, out var storedFormat)
             ? storedFormat
             : req.Find("document-format")?.AsString ?? DocumentFormatPolicy.Default(_settings);
+        _jobFormats.TryRemove(jobId, out _);
         if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
         {
             _jobs.Fail(jobId, FormatError(fmt));
@@ -188,6 +204,7 @@ public sealed class IppServer
     private byte[] CancelJob(IppRequest req)
     {
         var jobId = req.Find("job-id")?.AsInt ?? 0;
+        _jobFormats.TryRemove(jobId, out _);
         _jobs.Cancel(jobId);
         return Base(req).ToBytes();
     }
@@ -195,8 +212,21 @@ public sealed class IppServer
     private byte[] CancelMyJobs(IppRequest req)
     {
         foreach (var job in _jobs.List())
+        {
+            _jobFormats.TryRemove(job.Id, out _);
             _jobs.Cancel(job.Id);
+        }
         return Base(req).ToBytes();
+    }
+
+    private void PruneJobFormats()
+    {
+        foreach (var (jobId, _) in _jobFormats)
+        {
+            var job = _jobs.Get(jobId);
+            if (job is null || job.State is JobState.Done or JobState.Failed)
+                _jobFormats.TryRemove(jobId, out _);
+        }
     }
 
     private void AddJobGroup(IppResponse resp, PrintJobInfo job, PrinterShare printer, string host)
@@ -207,7 +237,13 @@ public sealed class IppServer
         g.Add(IppTag.Enum, "job-state", (int)MapState(job.State));
         g.Add(IppTag.Keyword, "job-state-reasons", job.State == JobState.Failed ? "job-aborted-by-system" : "none");
         g.Add(IppTag.NameWithoutLanguage, "job-name", job.Name);
-        g.Add(IppTag.Integer, "job-impressions-completed", job.State == JobState.Done ? Math.Max(job.Pages, 1) : 0);
+        g.Add(IppTag.Integer, "copies", job.Copies);
+        g.Add(
+            IppTag.Integer,
+            "job-impressions-completed",
+            job.State == JobState.Done
+                ? (int)Math.Min((long)Math.Max(job.Pages, 1) * job.Copies, int.MaxValue)
+                : 0);
     }
 
     private static IppJobState MapState(JobState s) => s switch
@@ -224,6 +260,9 @@ public sealed class IppServer
 
     private static string SourceOf(IppRequest req) =>
         req.Find("requesting-user-name")?.AsString ?? "";
+
+    private static int CopiesOf(IppRequest req) =>
+        Math.Clamp(req.Find("copies")?.AsInt ?? 1, 1, 99);
 
     private byte[] RejectUnsupportedFormat(IppRequest req, string format)
     {

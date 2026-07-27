@@ -19,7 +19,7 @@ const txtRecords = (p, settings) => ([
   ["note", p.location || "—"], ["pdl", pdlFromSettings(settings)],
   ["URF", "V1.4,CP1,PQ4,RS300-600,SRGB24,W8,DM1,IS1"],
   ["Color", (p.color && p.colorCapable) ? "T" : "F"], ["Duplex", (p.duplex && p.duplexCapable) ? "T" : "F"],
-  ["Copies", "F"], ["Collate", "F"], ["PaperMax", "legal-A4"],
+  ["Copies", "T"], ["Collate", "T"], ["PaperMax", "legal-A4"],
   ["Scan", "F"], ["kind", "document"], ["UUID", p.uuid], ["priority", "50"],
 ]);
 

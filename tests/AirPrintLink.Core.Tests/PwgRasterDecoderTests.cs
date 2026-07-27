@@ -67,6 +67,43 @@ public class PwgRasterDecoderTests
         Assert.Equal(Color.FromArgb(200, 180, 160), Strip(bmp.GetPixel(1, 0)));
     }
 
+    [Fact]
+    public void DecodePages_Streams_From_File_And_Releases_It_On_Early_Dispose()
+    {
+        var ms = new MemoryStream();
+        ms.Write(Encoding.ASCII.GetBytes("RaS3"));
+        ms.Write(Header(1, 1, bitsPerPixel: 24, bytesPerLine: 3, colorSpace: 19));
+        ms.Write(new byte[] { 9, 8, 7 });
+        var path = Path.Combine(Path.GetTempPath(), "aplink_pwg_" + Guid.NewGuid().ToString("N"));
+        File.WriteAllBytes(path, ms.ToArray());
+        try
+        {
+            using (var pages = PwgRasterDecoder.DecodePages(path).GetEnumerator())
+            {
+                Assert.True(pages.MoveNext());
+                using var page = pages.Current;
+                Assert.Equal(Color.FromArgb(9, 8, 7), Strip(page.GetPixel(0, 0)));
+            }
+
+            File.Delete(path);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Rejects_Page_Dimensions_Above_Memory_Limit()
+    {
+        var ms = new MemoryStream();
+        ms.Write(Encoding.ASCII.GetBytes("RaS3"));
+        ms.Write(Header(20_001, 1, bitsPerPixel: 24, bytesPerLine: 60_003, colorSpace: 19));
+
+        Assert.Throws<InvalidDataException>(() => PwgRasterDecoder.Decode(ms.ToArray()));
+    }
+
     private static byte[] Header(int width, int height, int bitsPerPixel, int bytesPerLine, int colorSpace)
     {
         var h = new byte[HeaderSize];

@@ -184,7 +184,7 @@ public sealed class IpcServerHostedService : IHostedService
         List<ClientConn> snapshot;
         lock (_clientsLock) snapshot = _clients.ToList();
         foreach (var c in snapshot)
-            _ = c.SendAsync(json);
+            c.QueueEvent(ev, json);
     }
 
     private sealed class ClientConn : IDisposable
@@ -192,6 +192,10 @@ public sealed class IpcServerHostedService : IHostedService
         public NamedPipeServerStream Stream { get; }
         private readonly StreamWriter _writer;
         private readonly SemaphoreSlim _lock = new(1, 1);
+        private readonly object _eventsLock = new();
+        private readonly Dictionary<string, string> _pendingEvents = new(StringComparer.Ordinal);
+        private bool _drainingEvents;
+        private int _disposed;
 
         public ClientConn(NamedPipeServerStream stream)
         {
@@ -201,17 +205,78 @@ public sealed class IpcServerHostedService : IHostedService
 
         public async Task SendAsync(string line)
         {
-            await _lock.WaitAsync();
-            try { await _writer.WriteLineAsync(line); }
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            try { await _lock.WaitAsync(); }
+            catch (ObjectDisposedException) { return; }
+            try
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                    await _writer.WriteLineAsync(line);
+            }
             catch { /* drop on broken pipe */ }
             finally { _lock.Release(); }
         }
 
+        /// <summary>
+        /// Coalesces unsolicited events by type while a slow UI client is not reading. Responses
+        /// still use <see cref="SendAsync"/> directly and are never dropped.
+        /// </summary>
+        public void QueueEvent(string eventName, string line)
+        {
+            var startDrain = false;
+            lock (_eventsLock)
+            {
+                if (_disposed != 0)
+                    return;
+                if (!_pendingEvents.ContainsKey(eventName) && _pendingEvents.Count >= 3)
+                    _pendingEvents.Remove(_pendingEvents.First().Key);
+                _pendingEvents[eventName] = line; // at most jobs/status/log
+                if (!_drainingEvents)
+                {
+                    _drainingEvents = true;
+                    startDrain = true;
+                }
+            }
+
+            if (startDrain)
+                _ = DrainEventsAsync();
+        }
+
+        private async Task DrainEventsAsync()
+        {
+            while (true)
+            {
+                string? line;
+                lock (_eventsLock)
+                {
+                    if (_disposed != 0 || _pendingEvents.Count == 0)
+                    {
+                        _pendingEvents.Clear();
+                        _drainingEvents = false;
+                        return;
+                    }
+
+                    var next = _pendingEvents.First();
+                    _pendingEvents.Remove(next.Key);
+                    line = next.Value;
+                }
+
+                await SendAsync(line);
+            }
+        }
+
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            lock (_eventsLock)
+                _pendingEvents.Clear();
             try { _writer.Dispose(); } catch { }
             try { Stream.Dispose(); } catch { }
-            _lock.Dispose();
+            // Do not dispose _lock: an in-flight response/event may still release it after the
+            // broken pipe write unwinds. The connection object and semaphore are then collectible.
         }
     }
 }

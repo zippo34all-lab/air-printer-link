@@ -26,6 +26,9 @@ public sealed class PrintJobInfo
     /// <summary>Target Windows printer name.</summary>
     public string Printer { get; set; } = "";
 
+    /// <summary>Number of copies requested through the IPP job template.</summary>
+    public int Copies { get; set; } = 1;
+
     public int Pages { get; set; }
     public JobState State { get; set; } = JobState.Pending;
 

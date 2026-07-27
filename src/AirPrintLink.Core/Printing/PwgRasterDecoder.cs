@@ -15,117 +15,189 @@ namespace AirPrintLink.Core.Printing;
 public static class PwgRasterDecoder
 {
     private const int HeaderSize = 1796;
+    private const int MaxDimension = 20_000;
+    private const long MaxPixelsPerPage = 50_000_000;
 
     public static bool LooksLikePwgRaster(ReadOnlySpan<byte> data) =>
         data.Length >= 4 && IsMagic(data[..4]);
 
     public static IReadOnlyList<Bitmap> Decode(byte[] data)
     {
-        if (!LooksLikePwgRaster(data))
+        var pages = new List<Bitmap>();
+        try
+        {
+            pages.AddRange(DecodePages(data));
+            return pages;
+        }
+        catch
+        {
+            foreach (var page in pages)
+                page.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Decodes pages on demand; the caller owns each yielded bitmap.</summary>
+    public static IEnumerable<Bitmap> DecodePages(byte[] data, CancellationToken ct = default)
+    {
+        using var input = new MemoryStream(data, writable: false);
+        foreach (var page in DecodePages(input, ct))
+            yield return page;
+    }
+
+    /// <summary>Streams pages from a job file without loading the complete raster payload.</summary>
+    public static IEnumerable<Bitmap> DecodePages(string path, CancellationToken ct = default)
+    {
+        using var input = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            bufferSize: 64 * 1024,
+            FileOptions.SequentialScan);
+        foreach (var page in DecodePages(input, ct))
+            yield return page;
+    }
+
+    private static IEnumerable<Bitmap> DecodePages(Stream input, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var magic = new byte[4];
+        ReadExactly(input, magic);
+        if (!LooksLikePwgRaster(magic))
             throw new InvalidDataException("Not a PWG Raster stream (missing RaS2/RaS3 magic).");
 
-        var magic = data.AsSpan(0, 4);
-        bool compressed = magic.SequenceEqual("RaS2"u8) || magic.SequenceEqual("2SaR"u8);
-        bool littleEndian = magic.SequenceEqual("2SaR"u8) || magic.SequenceEqual("3SaR"u8);
+        bool compressed = IsCompressedMagic(magic);
+        bool littleEndian = IsLittleEndianMagic(magic);
 
-        var pages = new List<Bitmap>();
-        int pos = 4;
-        while (pos + HeaderSize <= data.Length)
+        var count = 0;
+        var header = new byte[HeaderSize];
+        while (TryReadExactly(input, header))
         {
-            var header = data.AsSpan(pos, HeaderSize);
-            pos += HeaderSize;
-
+            ct.ThrowIfCancellationRequested();
             var h = PageHeader.Parse(header, littleEndian);
             if (h.Width <= 0 || h.Height <= 0)
                 break;
 
             ValidateSupported(h);
-            pages.Add(compressed
-                ? DecodeCompressedPage(data, ref pos, h)
-                : DecodeRawPage(data, ref pos, h));
+            count++;
+            yield return compressed
+                ? DecodeCompressedPage(input, h, ct)
+                : DecodeRawPage(input, h, ct);
         }
 
-        if (pages.Count == 0)
+        if (count == 0)
             throw new InvalidDataException("PWG Raster stream contains no decodable pages.");
-
-        return pages;
     }
 
-    private static Bitmap DecodeCompressedPage(byte[] data, ref int pos, PageHeader h)
+    private static Bitmap DecodeCompressedPage(Stream input, PageHeader h, CancellationToken ct)
     {
         var bmp = NewBitmap(h);
-        var bits = bmp.LockBits(new Rectangle(0, 0, h.Width, h.Height), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+        BitmapData bits;
+        try
+        {
+            bits = bmp.LockBits(
+                new Rectangle(0, 0, h.Width, h.Height),
+                ImageLockMode.WriteOnly,
+                PixelFormat.Format24bppRgb);
+        }
+        catch
+        {
+            bmp.Dispose();
+            throw;
+        }
+        var success = false;
         try
         {
             var srcLine = new byte[h.BytesPerLine];
             var bgrRow = new byte[bits.Stride];
             int valueSize = Math.Max(1, (h.BitsPerPixel + 7) / 8);
+            var value = new byte[valueSize];
             int row = 0;
 
-            while (row < h.Height && pos < data.Length)
+            while (row < h.Height)
             {
-                int repeat = data[pos++] + 1;
-                DecodeCompressedLine(data, ref pos, srcLine, valueSize);
+                ct.ThrowIfCancellationRequested();
+                int repeat = ReadByte(input) + 1;
+                DecodeCompressedLine(input, srcLine, value);
                 BuildBgrRow(srcLine, bgrRow, h);
                 for (int r = 0; r < repeat && row < h.Height; r++, row++)
                     Marshal.Copy(bgrRow, 0, bits.Scan0 + row * bits.Stride, bits.Stride);
             }
+            success = true;
         }
         finally
         {
             bmp.UnlockBits(bits);
+            if (!success)
+                bmp.Dispose();
         }
         return bmp;
     }
 
-    private static Bitmap DecodeRawPage(byte[] data, ref int pos, PageHeader h)
+    private static Bitmap DecodeRawPage(Stream input, PageHeader h, CancellationToken ct)
     {
         var bmp = NewBitmap(h);
-        var bits = bmp.LockBits(new Rectangle(0, 0, h.Width, h.Height), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+        BitmapData bits;
+        try
+        {
+            bits = bmp.LockBits(
+                new Rectangle(0, 0, h.Width, h.Height),
+                ImageLockMode.WriteOnly,
+                PixelFormat.Format24bppRgb);
+        }
+        catch
+        {
+            bmp.Dispose();
+            throw;
+        }
+        var success = false;
         try
         {
             var srcLine = new byte[h.BytesPerLine];
             var bgrRow = new byte[bits.Stride];
-            for (int row = 0; row < h.Height && pos + h.BytesPerLine <= data.Length; row++)
+            for (int row = 0; row < h.Height; row++)
             {
-                Array.Copy(data, pos, srcLine, 0, h.BytesPerLine);
-                pos += h.BytesPerLine;
+                ct.ThrowIfCancellationRequested();
+                ReadExactly(input, srcLine);
                 BuildBgrRow(srcLine, bgrRow, h);
                 Marshal.Copy(bgrRow, 0, bits.Scan0 + row * bits.Stride, bits.Stride);
             }
+            success = true;
         }
         finally
         {
             bmp.UnlockBits(bits);
+            if (!success)
+                bmp.Dispose();
         }
         return bmp;
     }
 
-    private static void DecodeCompressedLine(byte[] data, ref int pos, byte[] line, int valueSize)
+    private static void DecodeCompressedLine(Stream input, byte[] line, byte[] value)
     {
         Array.Clear(line);
         int col = 0;
-        while (col < line.Length && pos < data.Length)
+        while (col < line.Length)
         {
-            byte code = data[pos++];
+            byte code = (byte)ReadByte(input);
             if (code <= 127)
             {
                 int run = code + 1;
-                if (pos + valueSize > data.Length)
-                    break;
-                int valueStart = pos;
-                pos += valueSize;
-                for (int i = 0; i < run && col + valueSize <= line.Length; i++, col += valueSize)
-                    Array.Copy(data, valueStart, line, col, valueSize);
+                if (run * value.Length > line.Length - col)
+                    throw new InvalidDataException("PWG Raster repeated value run exceeds the scanline width.");
+                ReadExactly(input, value);
+                for (int i = 0; i < run; i++, col += value.Length)
+                    Array.Copy(value, 0, line, col, value.Length);
             }
             else if (code >= 129)
             {
                 int run = 257 - code;
-                int bytes = run * valueSize;
-                int copy = Math.Min(bytes, Math.Min(line.Length - col, data.Length - pos));
-                Array.Copy(data, pos, line, col, copy);
-                pos += bytes;
-                col += copy;
+                int bytes = run * value.Length;
+                if (bytes > line.Length - col)
+                    throw new InvalidDataException("PWG Raster literal value run exceeds the scanline width.");
+                ReadExactly(input, line.AsSpan(col, bytes));
+                col += bytes;
             }
             else
             {
@@ -160,6 +232,12 @@ public static class PwgRasterDecoder
 
     private static void ValidateSupported(PageHeader h)
     {
+        if (h.Width > MaxDimension || h.Height > MaxDimension ||
+            (long)h.Width * h.Height > MaxPixelsPerPage)
+        {
+            throw new InvalidDataException(
+                $"PWG Raster page dimensions are outside safe limits: {h.Width}x{h.Height}.");
+        }
         if (h.ColorOrder != 0)
             throw new NotSupportedException($"Unsupported PWG Raster color order: {h.ColorOrder}");
         if (h.BitsPerColor != 8)
@@ -168,10 +246,60 @@ public static class PwgRasterDecoder
         {
             if (h.BitsPerPixel != 8)
                 throw new NotSupportedException($"Unsupported PWG Raster gray bits per pixel: {h.BitsPerPixel}");
-            return;
         }
-        if (!h.IsRgb || h.BitsPerPixel is not (24 or 32))
+        else if (!h.IsRgb || h.BitsPerPixel is not (24 or 32))
+        {
             throw new NotSupportedException($"Unsupported PWG Raster color space/bits: {h.ColorSpace}/{h.BitsPerPixel}");
+        }
+
+        var minimumBytesPerLine = checked(h.Width * Math.Max(1, h.BitsPerPixel / 8));
+        if (h.BytesPerLine < minimumBytesPerLine || h.BytesPerLine > minimumBytesPerLine + 64 * 1024)
+            throw new InvalidDataException($"Invalid PWG Raster bytes-per-line value: {h.BytesPerLine}.");
+    }
+
+    private static bool IsCompressedMagic(byte[] data) =>
+        (data[0] == (byte)'R' && data[1] == (byte)'a' && data[2] == (byte)'S' && data[3] == (byte)'2') ||
+        (data[0] == (byte)'2' && data[1] == (byte)'S' && data[2] == (byte)'a' && data[3] == (byte)'R');
+
+    private static bool IsLittleEndianMagic(byte[] data) =>
+        (data[0] == (byte)'2' || data[0] == (byte)'3') &&
+        data[1] == (byte)'S' && data[2] == (byte)'a' && data[3] == (byte)'R';
+
+    private static int ReadByte(Stream input)
+    {
+        var value = input.ReadByte();
+        return value >= 0 ? value : throw new EndOfStreamException("Unexpected end of PWG Raster stream.");
+    }
+
+    private static bool TryReadExactly(Stream input, byte[] buffer)
+    {
+        var offset = 0;
+        while (offset < buffer.Length)
+        {
+            var read = input.Read(buffer, offset, buffer.Length - offset);
+            if (read == 0)
+            {
+                if (offset == 0)
+                    return false;
+                throw new EndOfStreamException("Unexpected end of PWG Raster stream.");
+            }
+            offset += read;
+        }
+        return true;
+    }
+
+    private static void ReadExactly(Stream input, byte[] buffer) =>
+        ReadExactly(input, buffer.AsSpan());
+
+    private static void ReadExactly(Stream input, Span<byte> buffer)
+    {
+        while (!buffer.IsEmpty)
+        {
+            var read = input.Read(buffer);
+            if (read == 0)
+                throw new EndOfStreamException("Unexpected end of PWG Raster stream.");
+            buffer = buffer[read..];
+        }
     }
 
     private static bool IsMagic(ReadOnlySpan<byte> data) =>

@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Data.Pdf;
+using Windows.Storage;
 using Windows.Storage.Streams;
 
 namespace AirPrintLink.Core.Printing;
@@ -11,6 +12,9 @@ namespace AirPrintLink.Core.Printing;
 /// </summary>
 public static class PdfRenderer
 {
+    private const int MaxDimension = 20_000;
+    private const long MaxPixelsPerPage = 50_000_000;
+
     /// <summary>
     /// Renders every page of the PDF at <paramref name="dpi"/>, invoking <paramref name="onPage"/>
     /// once per page. The callback takes ownership of the supplied bitmap (it is independent of any
@@ -18,13 +22,9 @@ public static class PdfRenderer
     /// </summary>
     public static async Task RenderAsync(string path, int dpi, Func<int, int, Bitmap, Task> onPage, CancellationToken ct)
     {
-        var bytes = await File.ReadAllBytesAsync(path, ct);
-
-        using var input = new InMemoryRandomAccessStream();
-        await input.WriteAsync(bytes.AsBuffer());
-        input.Seek(0);
-
-        var pdf = await PdfDocument.LoadFromStreamAsync(input);
+        var file = await StorageFile.GetFileFromPathAsync(Path.GetFullPath(path)).AsTask(ct);
+        using var input = await file.OpenReadAsync().AsTask(ct);
+        var pdf = await PdfDocument.LoadFromStreamAsync(input).AsTask(ct);
         var scale = dpi / 96.0; // PdfPage.Size is in 96-DPI device-independent pixels
         int count = (int)pdf.PageCount;
 
@@ -32,14 +32,17 @@ public static class PdfRenderer
         {
             ct.ThrowIfCancellationRequested();
             using var page = pdf.GetPage(i);
+            var destinationWidth = (long)Math.Max(1, Math.Round(page.Size.Width * scale));
+            var destinationHeight = (long)Math.Max(1, Math.Round(page.Size.Height * scale));
+            ValidateDimensions(destinationWidth, destinationHeight);
             var options = new PdfPageRenderOptions
             {
-                DestinationWidth = (uint)Math.Max(1, Math.Round(page.Size.Width * scale)),
-                DestinationHeight = (uint)Math.Max(1, Math.Round(page.Size.Height * scale)),
+                DestinationWidth = (uint)destinationWidth,
+                DestinationHeight = (uint)destinationHeight,
             };
 
             using var output = new InMemoryRandomAccessStream();
-            await page.RenderToStreamAsync(output, options);
+            await page.RenderToStreamAsync(output, options).AsTask(ct);
 
             using var managed = output.AsStreamForRead();
             using var img = Image.FromStream(managed);
@@ -53,11 +56,22 @@ public static class PdfRenderer
     /// <summary>Returns the page count without rendering.</summary>
     public static async Task<int> GetPageCountAsync(string path, CancellationToken ct = default)
     {
-        var bytes = await File.ReadAllBytesAsync(path, ct);
-        using var input = new InMemoryRandomAccessStream();
-        await input.WriteAsync(bytes.AsBuffer());
-        input.Seek(0);
-        var pdf = await PdfDocument.LoadFromStreamAsync(input);
+        ct.ThrowIfCancellationRequested();
+        var file = await StorageFile.GetFileFromPathAsync(Path.GetFullPath(path)).AsTask(ct);
+        using var input = await file.OpenReadAsync().AsTask(ct);
+        var pdf = await PdfDocument.LoadFromStreamAsync(input).AsTask(ct);
+        ct.ThrowIfCancellationRequested();
         return (int)pdf.PageCount;
+    }
+
+    private static void ValidateDimensions(long width, long height)
+    {
+        if (width <= 0 || height <= 0 ||
+            width > MaxDimension || height > MaxDimension ||
+            width * height > MaxPixelsPerPage)
+        {
+            throw new InvalidDataException(
+                $"Rendered PDF page dimensions are outside safe limits: {width}x{height}.");
+        }
     }
 }
