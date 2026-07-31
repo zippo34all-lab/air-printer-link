@@ -1,0 +1,39 @@
+name: CI
+
+# CI intentionally covers the tested .NET backend rather than the full release pipeline.
+# Running the test project restores and builds AirPrintLink.Core and AirPrintLink.Service
+# through ProjectReference. The tray app and its offline webui are not exercised by these
+# tests, and MSI packaging remains a separate release step that uses the WiX toolset.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build & test (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build & test
+        run: dotnet test tests/AirPrintLink.Core.Tests/AirPrintLink.Core.Tests.csproj -c Release
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
