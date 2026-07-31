@@ -1,5 +1,11 @@
 # Air Printer Link
 
+[![CI](https://github.com/zippo34all-lab/air-printer-link/actions/workflows/ci.yml/badge.svg)](https://github.com/zippo34all-lab/air-printer-link/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/zippo34all-lab/air-printer-link)](https://github.com/zippo34all-lab/air-printer-link/releases)
+[![Downloads](https://img.shields.io/github/downloads/zippo34all-lab/air-printer-link/total)](https://github.com/zippo34all-lab/air-printer-link/releases)
+[![License: MIT](https://img.shields.io/github/license/zippo34all-lab/air-printer-link)](LICENSE)
+![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)
+
 Лёгкое нативное Windows-приложение, которое делает локальные принтеры, подключённые к ПК,
 доступными для печати с **iPhone/iPad по AirPrint** и **Android через IPP Everywhere/Mopria**
 по Wi-Fi. Написан с нуля на открытых
