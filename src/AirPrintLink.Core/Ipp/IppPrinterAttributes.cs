@@ -61,9 +61,16 @@ public static class IppPrinterAttributes
         g.Add(IppTag.Keyword, "compression-supported", "none");
         g.Add(IppTag.Keyword, "pdl-override-supported", "attempted");
         g.Add(IppTag.Integer, "document-password-supported", 0);
-        g.Add(IppTag.Boolean, "page-ranges-supported", false);
-        g.Add(new IppAttribute(IppTag.Keyword, "multiple-document-handling-supported", "single-document"));
-        g.Add(IppTag.Keyword, "multiple-document-handling-default", "single-document");
+        g.Add(IppTag.Boolean, "page-ranges-supported", true);
+        // CUPS clients (macOS AirPrint, Linux IPP Everywhere) only send the requested IPP "copies"
+        // count when the collated/uncollated value they choose is listed here. Advertising only
+        // "single-document" makes the CUPS ipp backend silently reset copies to 1. The processor
+        // replays the whole document per pass, which is collated output.
+        g.Add(new IppAttribute(IppTag.Keyword, "multiple-document-handling-supported",
+            "separate-documents-collated-copies",
+            "separate-documents-uncollated-copies",
+            "single-document"));
+        g.Add(IppTag.Keyword, "multiple-document-handling-default", "separate-documents-collated-copies");
 
         g.Add(IppTag.Boolean, "color-supported", p.ColorCapable);
         var colorModes = new IppAttribute(IppTag.Keyword, "print-color-mode-supported", "monochrome");
@@ -80,22 +87,28 @@ public static class IppPrinterAttributes
         g.Add(sides);
         g.Add(IppTag.Keyword, "sides-default", "one-sided");
 
-        g.Add(new IppAttribute(IppTag.Keyword, "media-supported", "iso_a4_210x297mm", "na_letter_8.5x11in"));
+        g.Add(new IppAttribute(IppTag.Keyword, "media-supported",
+            "iso_a4_210x297mm", "na_letter_8.5x11in", "na_legal_8.5x14in"));
         g.Add(IppTag.Keyword, "media-default", "iso_a4_210x297mm");
-        g.Add(new IppAttribute(IppTag.Keyword, "media-ready", "iso_a4_210x297mm", "na_letter_8.5x11in"));
+        g.Add(new IppAttribute(IppTag.Keyword, "media-ready",
+            "iso_a4_210x297mm", "na_letter_8.5x11in", "na_legal_8.5x14in"));
         g.Add(IppTag.Keyword, "media-source-supported", "auto");
         g.Add(IppTag.Keyword, "output-bin-supported", "face-down");
 
         // Collection-valued media attributes — iOS resolves printable areas from these.
-        // Dimensions are hundredths of millimetres; margins 5 mm.
-        const int margin = 500;
+        // Dimensions and margins are hundredths of millimetres. Advertise the physical sheet,
+        // without inventing a software margin: the Windows driver supplies its real hard margins.
+        const int margin = 0;
         var a4Size = new IppCollection()
             .Add(IppTag.Integer, "x-dimension", 21000)
             .Add(IppTag.Integer, "y-dimension", 29700);
         var letterSize = new IppCollection()
             .Add(IppTag.Integer, "x-dimension", 21590)
             .Add(IppTag.Integer, "y-dimension", 27940);
-        g.Add(new IppAttribute(IppTag.BegCollection, "media-size-supported", a4Size, letterSize));
+        var legalSize = new IppCollection()
+            .Add(IppTag.Integer, "x-dimension", 21590)
+            .Add(IppTag.Integer, "y-dimension", 35560);
+        g.Add(new IppAttribute(IppTag.BegCollection, "media-size-supported", a4Size, letterSize, legalSize));
 
         g.Add(new IppAttribute(IppTag.Keyword, "media-col-supported",
             "media-size", "media-source", "media-top-margin", "media-bottom-margin",
@@ -103,9 +116,10 @@ public static class IppPrinterAttributes
 
         var mediaColDefault = MediaCol(a4Size, margin);
         var mediaColLetter = MediaCol(letterSize, margin);
-        g.Add(new IppAttribute(IppTag.BegCollection, "media-col-database", mediaColDefault, mediaColLetter));
+        var mediaColLegal = MediaCol(legalSize, margin);
+        g.Add(new IppAttribute(IppTag.BegCollection, "media-col-database", mediaColDefault, mediaColLetter, mediaColLegal));
         g.Add(new IppAttribute(IppTag.BegCollection, "media-col-default", mediaColDefault));
-        g.Add(new IppAttribute(IppTag.BegCollection, "media-col-ready", mediaColDefault, mediaColLetter));
+        g.Add(new IppAttribute(IppTag.BegCollection, "media-col-ready", mediaColDefault, mediaColLetter, mediaColLegal));
 
         g.Add(IppTag.Integer, "media-top-margin-supported", margin);
         g.Add(IppTag.Integer, "media-bottom-margin-supported", margin);
@@ -125,7 +139,7 @@ public static class IppPrinterAttributes
         g.Add(new IppAttribute(IppTag.Enum, "print-quality-supported", 3, 4, 5));
         g.Add(IppTag.Enum, "print-quality-default", 4);
         g.Add(new IppAttribute(IppTag.Keyword, "print-scaling-supported", "auto", "auto-fit", "fill", "fit", "none"));
-        g.Add(IppTag.Keyword, "print-scaling-default", "auto");
+        g.Add(IppTag.Keyword, "print-scaling-default", "none");
 
         g.Add(IppTag.RangeOfInteger, "copies-supported", new IppRange(1, 99));
         g.Add(IppTag.Integer, "copies-default", 1);
@@ -135,7 +149,7 @@ public static class IppPrinterAttributes
         g.Add(IppTag.Enum, "finishings-default", 3);
 
         g.Add(IppTag.Keyword, "job-creation-attributes-supported",
-            "copies", "document-format", "finishings", "media", "media-col",
+            "copies", "document-format", "finishings", "media", "media-col", "page-ranges",
             "multiple-document-handling", "orientation-requested", "print-color-mode",
             "print-quality", "print-scaling", "printer-resolution", "sides");
         g.Add(new IppAttribute(IppTag.Keyword, "which-jobs-supported", "not-completed", "completed", "all"));

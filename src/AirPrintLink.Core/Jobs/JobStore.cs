@@ -40,7 +40,19 @@ public sealed class JobStore
 
     public PrintJobInfo? Get(int id) => _jobs.TryGetValue(id, out var j) ? j : null;
 
-    public PrintJobInfo Create(PrinterShare printer, string jobName, string source, string type, int copies = 1)
+    public PrintJobInfo Create(
+        PrinterShare printer,
+        string jobName,
+        string source,
+        string type,
+        int copies = 1,
+        string media = "iso_a4_210x297mm",
+        int mediaWidth = 21000,
+        int mediaHeight = 29700,
+        string printScaling = "none",
+        int orientationRequested = 3,
+        bool mediaSpecified = false,
+        IEnumerable<PrintPageRange>? pageRanges = null)
     {
         PruneTerminalJobs();
         var id = Interlocked.Increment(ref _nextId);
@@ -53,6 +65,13 @@ public sealed class JobStore
             Type = type,
             State = JobState.Pending,
             Copies = Math.Clamp(copies, 1, 99),
+            Media = media,
+            MediaWidth = mediaWidth,
+            MediaHeight = mediaHeight,
+            PrintScaling = printScaling,
+            OrientationRequested = orientationRequested,
+            MediaSpecified = mediaSpecified,
+            PageRanges = pageRanges?.ToList() ?? new List<PrintPageRange>(),
         };
         _jobs[id] = job;
         _jobPrinters[id] = printer;
