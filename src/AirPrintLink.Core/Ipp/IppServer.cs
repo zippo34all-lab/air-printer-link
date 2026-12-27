@@ -90,12 +90,20 @@ public sealed class IppServer
         if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
             return RejectUnsupportedFormat(req, fmt);
 
+        var template = JobTemplateOf(req);
         var job = _jobs.Create(
             printer,
             req.Find("job-name")?.AsString ?? "Document",
             SourceOf(req),
             TypeOf(fmt),
-            CopiesOf(req));
+            CopiesOf(req),
+            template.Media,
+            template.Width,
+            template.Height,
+            template.Scaling,
+            template.Orientation,
+            template.MediaSpecified,
+            PageRangesOf(req));
 
         var doc = body.AsMemory(docOffset);
         if (doc.Length > 0)
@@ -117,12 +125,20 @@ public sealed class IppServer
             return RejectUnsupportedFormat(req, fmt ?? "");
 
         var effectiveFormat = string.IsNullOrWhiteSpace(fmt) ? DocumentFormatPolicy.Default(_settings) : fmt;
+        var template = JobTemplateOf(req);
         var job = _jobs.Create(
             printer,
             req.Find("job-name")?.AsString ?? "Document",
             SourceOf(req),
             TypeOf(effectiveFormat),
-            CopiesOf(req));
+            CopiesOf(req),
+            template.Media,
+            template.Width,
+            template.Height,
+            template.Scaling,
+            template.Orientation,
+            template.MediaSpecified,
+            PageRangesOf(req));
         _jobFormats[job.Id] = effectiveFormat;
         var resp = Base(req);
         AddJobGroup(resp, job, printer, host);
@@ -135,6 +151,15 @@ public sealed class IppServer
         var job = _jobs.Get(jobId);
         if (job is null)
             return Base(req, IppStatus.ClientErrorNotFound).ToBytes();
+
+        // RFC 8011 puts copies on Create-Job, but some clients only include it with the document.
+        // Honor a copy count sent on Send-Document when Create-Job left it at the default of 1.
+        var sendCopies = CopiesOf(req);
+        if (sendCopies > 1 && job.Copies <= 1)
+        {
+            job.Copies = sendCopies;
+            _log?.LogInformation("[IPP] job #{Id} copies set from Send-Document: {Copies}", jobId, sendCopies);
+        }
 
         var fmt = req.Find("document-format")?.AsString ?? DocumentFormatPolicy.Default(_settings);
         if (!DocumentFormatPolicy.IsAccepted(fmt, _settings))
@@ -263,6 +288,60 @@ public sealed class IppServer
 
     private static int CopiesOf(IppRequest req) =>
         Math.Clamp(req.Find("copies")?.AsInt ?? 1, 1, 99);
+
+    private readonly record struct JobTemplate(
+        string Media, int Width, int Height, string Scaling, int Orientation, bool MediaSpecified);
+
+    private static JobTemplate JobTemplateOf(IppRequest req)
+    {
+        var media = req.Find("media")?.AsString;
+        var mediaSpecified = !string.IsNullOrWhiteSpace(media) || req.Find("media-col") is not null;
+        var width = 0;
+        var height = 0;
+        if (req.Find("media-col")?.First is IppCollection mediaCol)
+        {
+            media ??= mediaCol.Get("media-size-name")?.AsString;
+            if (mediaCol.Get("media-size")?.First is IppCollection size)
+            {
+                width = size.Get("x-dimension")?.AsInt ?? 0;
+                height = size.Get("y-dimension")?.AsInt ?? 0;
+            }
+        }
+
+        if (width <= 0 || height <= 0)
+        {
+            (width, height) = media?.ToLowerInvariant() switch
+            {
+                "na_letter_8.5x11in" => (21590, 27940),
+                "na_legal_8.5x14in" => (21590, 35560),
+                _ => (21000, 29700),
+            };
+        }
+
+        media ??= DimensionsMatch(width, height, 21590, 35560)
+            ? "na_legal_8.5x14in"
+            : DimensionsMatch(width, height, 21590, 27940)
+                ? "na_letter_8.5x11in"
+                : "iso_a4_210x297mm";
+        var scaling = req.Find("print-scaling")?.AsString?.ToLowerInvariant();
+        if (scaling is not ("auto" or "auto-fit" or "fill" or "fit" or "none"))
+            scaling = "none";
+        var orientation = req.Find("orientation-requested")?.AsInt ?? 3;
+        if (orientation is < 3 or > 6) orientation = 3;
+        return new JobTemplate(media, width, height, scaling, orientation, mediaSpecified);
+    }
+
+    private static IReadOnlyList<PrintPageRange> PageRangesOf(IppRequest req) =>
+        req.Groups.SelectMany(g => g.Attributes)
+            .Where(a => a.Name.Equals("page-ranges", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(a => a.Values)
+            .OfType<IppRange>()
+            .Select(r => new PrintPageRange(Math.Max(1, r.Lower), Math.Max(Math.Max(1, r.Lower), r.Upper)))
+            .ToList();
+
+    private static bool DimensionsMatch(int w, int h, int expectedW, int expectedH) =>
+        (Math.Abs(w - expectedW) <= 10 && Math.Abs(h - expectedH) <= 10) ||
+        (Math.Abs(w - expectedH) <= 10 && Math.Abs(h - expectedW) <= 10);
 
     private byte[] RejectUnsupportedFormat(IppRequest req, string format)
     {

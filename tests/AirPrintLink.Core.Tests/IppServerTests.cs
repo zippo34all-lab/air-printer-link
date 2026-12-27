@@ -35,6 +35,12 @@ public class IppServerTests
                     U16(4);
                     I32(i);
                 }
+                else if (val is IppRange range && tag == IppTag.RangeOfInteger)
+                {
+                    U16(8);
+                    I32(range.Lower);
+                    I32(range.Upper);
+                }
                 else if (val is bool b && tag == IppTag.Boolean)
                 {
                     U16(1);
@@ -98,6 +104,30 @@ public class IppServerTests
         Assert.False(string.IsNullOrEmpty(resp.Find("printer-uuid")!.AsString));
         Assert.NotNull(resp.Find("urf-supported"));
         Assert.NotNull(resp.Find("pwg-raster-document-type-supported"));
+        Assert.Equal("none", resp.Find("print-scaling-default")!.AsString);
+        Assert.Equal(0, resp.Find("media-top-margin-supported")!.AsInt);
+        Assert.Equal(0, resp.Find("media-bottom-margin-supported")!.AsInt);
+    }
+
+    [Fact]
+    public async Task GetPrinterAttributes_Advertises_Collated_And_Uncollated_Copy_Handling()
+    {
+        // CUPS clients (macOS AirPrint, Linux) reset "copies" to 1 and omit it from the job when
+        // multiple-document-handling-supported does not list the collated/uncollated value they use.
+        var (server, _) = NewServer();
+        var req = BuildRequest(IppOperation.GetPrinterAttributes, BaseOpAttrs);
+
+        var resp = IppReader.Parse(await server.HandleAsync("ipp/print", req, "host", default), out _);
+
+        var supported = resp.Find("multiple-document-handling-supported")!.AsStrings.ToList();
+        Assert.Contains("separate-documents-collated-copies", supported);
+        Assert.Contains("separate-documents-uncollated-copies", supported);
+        Assert.Equal(
+            "separate-documents-collated-copies",
+            resp.Find("multiple-document-handling-default")!.AsString);
+        Assert.Contains("copies", resp.Find("job-creation-attributes-supported")!.AsStrings);
+        Assert.Equal(new IppRange(1, 99), Assert.IsType<IppRange>(resp.Find("copies-supported")!.First));
+        Assert.Equal(1, resp.Find("copies-default")!.AsInt);
     }
 
     [Fact]
@@ -172,6 +202,61 @@ public class IppServerTests
         var jobId = response.Find("job-id")!.AsInt!.Value;
         Assert.Equal(4, jobs.Get(jobId)!.Copies);
         Assert.Equal(4, await processor.Copies.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public async Task Mac_A4_Job_Preserves_Media_Actual_Size_And_Landscape()
+    {
+        var processor = new CapturingPrintProcessor();
+        var (server, jobs) = NewServer(processor: processor);
+        var request = BuildRequest(
+            IppOperation.PrintJob,
+            BaseOpAttrs
+                .Append((IppTag.MimeMediaType, "document-format", "application/pdf"))
+                .ToArray(),
+            Encoding.ASCII.GetBytes("%PDF-1.4\nfake pdf body"),
+            jobAttrs:
+            [
+                (IppTag.Keyword, "media", "iso_a4_210x297mm"),
+                (IppTag.Keyword, "print-scaling", "none"),
+                (IppTag.Enum, "orientation-requested", 4),
+            ]);
+
+        var response = IppReader.Parse(
+            await server.HandleAsync("ipp/print", request, "host", default), out _);
+        var jobId = response.Find("job-id")!.AsInt!.Value;
+        await processor.Copies.WaitAsync(TimeSpan.FromSeconds(2));
+        var job = jobs.Get(jobId)!;
+
+        Assert.Equal("iso_a4_210x297mm", job.Media);
+        Assert.Equal(21000, job.MediaWidth);
+        Assert.Equal(29700, job.MediaHeight);
+        Assert.Equal("none", job.PrintScaling);
+        Assert.Equal(4, job.OrientationRequested);
+    }
+
+    [Fact]
+    public async Task PrintJob_Preserves_Disjoint_Page_Ranges()
+    {
+        var processor = new CapturingPrintProcessor();
+        var (server, jobs) = NewServer(processor: processor);
+        var request = BuildRequest(
+            IppOperation.PrintJob,
+            BaseOpAttrs.Append((IppTag.MimeMediaType, "document-format", "application/pdf")).ToArray(),
+            Encoding.ASCII.GetBytes("%PDF-1.4\nfake pdf body"),
+            jobAttrs:
+            [
+                (IppTag.RangeOfInteger, "page-ranges", new IppRange(1, 1)),
+                (IppTag.RangeOfInteger, "page-ranges", new IppRange(3, 3)),
+                (IppTag.RangeOfInteger, "page-ranges", new IppRange(7, 7)),
+                (IppTag.RangeOfInteger, "page-ranges", new IppRange(10, 10)),
+            ]);
+
+        var response = IppReader.Parse(await server.HandleAsync("ipp/print", request, "host", default), out _);
+        await processor.Copies.WaitAsync(TimeSpan.FromSeconds(2));
+        var ranges = jobs.Get(response.Find("job-id")!.AsInt!.Value)!.PageRanges;
+
+        Assert.Equal(new[] { 1, 3, 7, 10 }, ranges.Select(r => r.First));
     }
 
     [Fact]
@@ -276,6 +361,44 @@ public class IppServerTests
                 .Append((IppTag.MimeMediaType, "document-format", "application/pdf"))
                 .ToArray(),
             Encoding.ASCII.GetBytes("%PDF-1.4\nfake pdf body"));
+        var sendResponse = IppReader.Parse(
+            await server.HandleAsync("ipp/print", sendRequest, "host", default),
+            out _);
+
+        Assert.Equal((int)IppStatus.SuccessfulOk, (int)sendResponse.Operation);
+        Assert.Equal(3, sendResponse.Find("copies")!.AsInt);
+        Assert.Equal(3, jobs.Get(jobId)!.Copies);
+        Assert.Equal(3, await processor.Copies.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public async Task SendDocument_Copies_Are_Applied_When_CreateJob_Omits_Copies()
+    {
+        var processor = new CapturingPrintProcessor();
+        var (server, jobs) = NewServer(processor: processor);
+        var createRequest = BuildRequest(
+            IppOperation.CreateJob,
+            BaseOpAttrs
+                .Append((IppTag.MimeMediaType, "document-format", "application/pdf"))
+                .Append((IppTag.NameWithoutLanguage, "job-name", "Three copies.pdf"))
+                .ToArray());
+        var createResponse = IppReader.Parse(
+            await server.HandleAsync("ipp/print", createRequest, "host", default),
+            out _);
+        var jobId = createResponse.Find("job-id")!.AsInt!.Value;
+        Assert.Equal(1, createResponse.Find("copies")!.AsInt);
+
+        var sendRequest = BuildRequest(
+            IppOperation.SendDocument,
+            BaseOpAttrs
+                .Append((IppTag.Integer, "job-id", jobId))
+                .Append((IppTag.MimeMediaType, "document-format", "application/pdf"))
+                .ToArray(),
+            Encoding.ASCII.GetBytes("%PDF-1.4\nfake pdf body"),
+            jobAttrs:
+            [
+                (IppTag.Integer, "copies", 3),
+            ]);
         var sendResponse = IppReader.Parse(
             await server.HandleAsync("ipp/print", sendRequest, "host", default),
             out _);

@@ -12,6 +12,81 @@ namespace AirPrintLink.Core.Tests;
 public class SpoolPrinterTests
 {
     [Fact]
+    public void A4_Request_Selects_A4_When_Driver_Default_Is_Letter()
+    {
+        var letter = new PaperSize("Letter", 850, 1100) { RawKind = (int)PaperKind.Letter };
+        var a4 = new PaperSize("A4", 827, 1169) { RawKind = (int)PaperKind.A4 };
+
+        var selected = SpoolPrinter.ResolvePaperSize(
+            new[] { letter, a4 }, "iso_a4_210x297mm", 21000, 29700);
+
+        Assert.Same(a4, selected);
+        Assert.Equal(PaperKind.A4, selected.Kind);
+    }
+
+    [Fact]
+    public void Actual_Size_Uses_Physical_Page_And_Does_Not_Fit_Printable_Area()
+    {
+        var physical = new RectangleF(-17, -23, 827, 1169);
+        var printable = new RectangleF(0, 0, 793, 1123);
+
+        var destination = SpoolPrinter.GetDestination(2481, 3507, physical, printable, "none");
+
+        Assert.Equal(physical, destination);
+    }
+
+    [Fact]
+    public void A4_Actual_Size_Uses_Exact_Physical_Width_For_Left_And_Right_Margins()
+    {
+        var driverPage = new RectangleF(-17, -23, 828, 1170);
+        var options = new PrintOptions
+        {
+            MediaName = "iso_a4_210x297mm",
+            MediaWidth = 21000,
+            MediaHeight = 29700,
+            Scaling = "none",
+        };
+
+        var sheet = SpoolPrinter.RequestedSheetBounds(driverPage, options);
+
+        Assert.InRange(sheet.Width, 826.76f, 826.78f);
+        Assert.InRange(sheet.Height, 1169.28f, 1169.30f);
+        var expectedX = driverPage.X + (driverPage.Width - sheet.Width) / 2;
+        Assert.InRange(sheet.X, expectedX - 0.001f, expectedX + 0.001f);
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(3, true)]
+    [InlineData(7, true)]
+    [InlineData(10, true)]
+    public void Disjoint_Page_Ranges_Select_Only_Requested_Pages(int page, bool expected)
+    {
+        var ranges = new[]
+        {
+            new AirPrintLink.Core.Models.PrintPageRange(1, 1),
+            new AirPrintLink.Core.Models.PrintPageRange(3, 3),
+            new AirPrintLink.Core.Models.PrintPageRange(7, 7),
+            new AirPrintLink.Core.Models.PrintPageRange(10, 10),
+        };
+
+        Assert.Equal(expected, WindowsPrintProcessor.IsSelected(page, ranges));
+    }
+
+    [Fact]
+    public void Explicit_Fit_Still_Uses_Printable_Area()
+    {
+        var physical = new RectangleF(-17, -23, 827, 1169);
+        var printable = new RectangleF(0, 0, 793, 1123);
+
+        var destination = SpoolPrinter.GetDestination(2481, 3507, physical, printable, "fit");
+
+        Assert.True(destination.Width <= printable.Width);
+        Assert.True(destination.Height <= printable.Height);
+    }
+
+    [Fact]
     public async Task Renders_And_Spools_Pdf_To_File_Via_MicrosoftPrintToPdf()
     {
         const string printer = "Microsoft Print to PDF";

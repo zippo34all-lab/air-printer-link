@@ -53,6 +53,9 @@ dotnet run --project src/AirPrintLink.App
 ## Дистрибутив и установка
 
 ```powershell
+# Полная проверка + сборка MSI одной командой (Windows + .NET 8 SDK):
+scripts\build-installer.ps1
+
 scripts\publish.ps1        # ставит штамп сборки + self-contained сборка в .\dist
 scripts\build-msi.ps1      # MSI в .\dist (нужен WiX v5, см. шапку скрипта)
 

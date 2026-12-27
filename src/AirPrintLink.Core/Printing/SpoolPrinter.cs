@@ -10,6 +10,12 @@ public sealed class PrintOptions
     public bool Color { get; set; } = true;
     public bool Duplex { get; set; }
     public int Dpi { get; set; } = 300;
+    public string MediaName { get; set; } = "iso_a4_210x297mm";
+    public int MediaWidth { get; set; } = 21000;
+    public int MediaHeight { get; set; } = 29700;
+    public string Scaling { get; set; } = "none";
+    public int OrientationRequested { get; set; } = 3;
+    public bool MediaSpecified { get; set; }
 
     /// <summary>If set, render to this file instead of paper (headless verification via "Microsoft Print to PDF").</summary>
     public string? PrintToFile { get; set; }
@@ -31,10 +37,9 @@ public static class SpoolPrinter
             throw new InvalidOperationException($"Printer not found or invalid: '{printerName}'.");
 
         var requested = Math.Clamp(requestedCopies, 1, 99);
-        var maximum = Math.Max(settings.MaximumCopies, 1);
-        return requested <= maximum
-            ? new PrintCopyPlan(requested, 1)
-            : new PrintCopyPlan(1, requested);
+        // A number of shared/legacy Windows drivers report copy support but ignore dmCopies.
+        // Replaying the complete document guarantees the exact, collated IPP copy count.
+        return new PrintCopyPlan(1, requested);
     }
 
     public static void Print(string printerName, IReadOnlyList<Bitmap> pages, PrintOptions options)
@@ -81,10 +86,11 @@ public static class SpoolPrinter
 
         try
         {
-            using var doc = CreateDocument(printerName, options);
             if (!enumerator.MoveNext())
                 throw new InvalidOperationException("No pages to print.");
             current = enumerator.Current;
+            DetectMediaFromPage(current, options);
+            using var doc = CreateDocument(printerName, options);
 
             doc.PrintPage += (_, e) =>
             {
@@ -92,7 +98,7 @@ public static class SpoolPrinter
                 current = null;
                 try
                 {
-                    DrawPage(page, e);
+                    DrawPage(page, e, options);
                 }
                 finally
                 {
@@ -135,15 +141,38 @@ public static class SpoolPrinter
         PrintOptions options,
         Action<int>? pagePrinted = null)
     {
-        using var doc = CreateDocument(printerName, options);
         int index = 0;
+        Bitmap? prefetched = null;
+        try
+        {
+            prefetched = pageFactory(0);
+            DetectMediaFromPage(prefetched, options);
+        }
+        catch
+        {
+            if (ownsPages) prefetched?.Dispose();
+            throw;
+        }
+        PrintDocument doc;
+        try
+        {
+            doc = CreateDocument(printerName, options);
+        }
+        catch
+        {
+            if (ownsPages) prefetched?.Dispose();
+            throw;
+        }
+        using (doc)
+        {
         doc.PrintPage += (_, e) =>
         {
             Bitmap? bmp = null;
             try
             {
-                bmp = pageFactory(index);
-                DrawPage(bmp, e);
+                bmp = index == 0 ? prefetched : pageFactory(index);
+                if (index == 0) prefetched = null;
+                DrawPage(bmp, e, options);
             }
             finally
             {
@@ -162,6 +191,23 @@ public static class SpoolPrinter
             throw new InvalidOperationException(
                 $"Print driver stopped after {index} of {pageCount} page(s).");
         }
+        }
+    }
+
+    internal static void DetectMediaFromPage(Bitmap page, PrintOptions options)
+    {
+        if (options.MediaSpecified || page.Width <= 0 || page.Height <= 0) return;
+        var ratio = Math.Max(page.Width, page.Height) / (double)Math.Min(page.Width, page.Height);
+        var choices = new[]
+        {
+            (Ratio: 297d / 210, Name: "iso_a4_210x297mm", Width: 21000, Height: 29700),
+            (Ratio: 11d / 8.5, Name: "na_letter_8.5x11in", Width: 21590, Height: 27940),
+            (Ratio: 14d / 8.5, Name: "na_legal_8.5x14in", Width: 21590, Height: 35560),
+        };
+        var match = choices.MinBy(c => Math.Abs(c.Ratio - ratio));
+        options.MediaName = match.Name;
+        options.MediaWidth = match.Width;
+        options.MediaHeight = match.Height;
     }
 
     private static PrintDocument CreateDocument(string printerName, PrintOptions options)
@@ -185,6 +231,13 @@ public static class SpoolPrinter
             if (options.Duplex && doc.PrinterSettings.CanDuplex)
                 doc.PrinterSettings.Duplex = Duplex.Vertical;
             doc.DefaultPageSettings.Color = options.Color;
+            doc.DefaultPageSettings.PaperSize = ResolvePaperSize(
+                doc.PrinterSettings.PaperSizes,
+                options.MediaName,
+                options.MediaWidth,
+                options.MediaHeight);
+            doc.DefaultPageSettings.Landscape = options.OrientationRequested is 4 or 5;
+            doc.OriginAtMargins = false;
 
             if (!string.IsNullOrEmpty(options.PrintToFile))
             {
@@ -201,18 +254,96 @@ public static class SpoolPrinter
         }
     }
 
-    private static void DrawPage(Bitmap bmp, PrintPageEventArgs e)
+    internal static PaperSize ResolvePaperSize(
+        PrinterSettings.PaperSizeCollection available,
+        string mediaName,
+        int widthHundredthsMm,
+        int heightHundredthsMm) =>
+        ResolvePaperSize(available.Cast<PaperSize>(), mediaName, widthHundredthsMm, heightHundredthsMm);
+
+    internal static PaperSize ResolvePaperSize(
+        IEnumerable<PaperSize> available,
+        string mediaName,
+        int widthHundredthsMm,
+        int heightHundredthsMm)
     {
-        // Fill the physical printable area (full page minus hardware margins), not MarginBounds —
-        // the latter subtracts the default 1-inch soft margins and shrinks the page to ~80%.
-        var pa = e.PageSettings.PrintableArea;
-        var area = new RectangleF(0, 0, pa.Width, pa.Height);
+        var kind = mediaName.Equals("na_letter_8.5x11in", StringComparison.OrdinalIgnoreCase)
+            ? PaperKind.Letter
+            : mediaName.Equals("iso_a4_210x297mm", StringComparison.OrdinalIgnoreCase)
+                ? PaperKind.A4
+                : mediaName.Equals("na_legal_8.5x14in", StringComparison.OrdinalIgnoreCase)
+                    ? PaperKind.Legal
+                : PaperKind.Custom;
+        foreach (PaperSize paper in available)
+            if (paper.Kind == kind) return paper;
 
-        // Rotate landscape pages onto portrait paper (and vice versa) instead of shrinking.
-        if ((bmp.Width > bmp.Height) != (area.Width > area.Height))
+        // PaperSize dimensions use hundredths of an inch. Supplying a custom size is preferable
+        // to silently falling back to the driver's current default (commonly Letter).
+        var width = Math.Max(1, (int)Math.Round(widthHundredthsMm / 25.4));
+        var height = Math.Max(1, (int)Math.Round(heightHundredthsMm / 25.4));
+        return new PaperSize(mediaName, width, height);
+    }
+
+    private static void DrawPage(Bitmap bmp, PrintPageEventArgs e, PrintOptions options)
+    {
+        // GDI's origin is the printable-area origin. Offset by the driver's hard margins so the
+        // destination describes the physical sheet. Anything unreachable is naturally clipped.
+        var bounds = e.PageSettings.Bounds;
+        var physicalPage = new RectangleF(
+            -e.PageSettings.HardMarginX,
+            -e.PageSettings.HardMarginY,
+            bounds.Width,
+            bounds.Height);
+        var printable = e.PageSettings.PrintableArea;
+        var printableAtOrigin = new RectangleF(0, 0, printable.Width, printable.Height);
+
+        if ((bmp.Width > bmp.Height) != (physicalPage.Width > physicalPage.Height))
             bmp.RotateFlip(RotateFlipType.Rotate90FlipNone);
+        if (options.OrientationRequested is 5 or 6)
+            bmp.RotateFlip(RotateFlipType.Rotate180FlipNone);
 
-        e.Graphics!.DrawImage(bmp, FitPreservingAspect(bmp.Width, bmp.Height, area));
+        // Actual Size is the default. Explicit IPP fit/fill modes are handled without changing
+        // the behavior of clients that request them.
+        var requestedSheet = RequestedSheetBounds(physicalPage, options);
+        var destination = GetDestination(
+            bmp.Width, bmp.Height, requestedSheet, printableAtOrigin, options.Scaling);
+        e.Graphics!.DrawImage(
+            bmp,
+            destination,
+            new RectangleF(0, 0, bmp.Width, bmp.Height),
+            GraphicsUnit.Pixel);
+    }
+
+    /// <summary>
+    /// Converts the IPP media dimensions to GDI's 1/100-inch coordinates. Using this rectangle
+    /// instead of stretching independently to driver Bounds keeps the horizontal and vertical
+    /// scale identical, so margins embedded in the submitted page remain unchanged.
+    /// </summary>
+    internal static RectangleF RequestedSheetBounds(RectangleF physicalPage, PrintOptions options)
+    {
+        var width = (float)(options.MediaWidth / 25.4);
+        var height = (float)(options.MediaHeight / 25.4);
+        if (physicalPage.Width > physicalPage.Height && width < height)
+            (width, height) = (height, width);
+        else if (physicalPage.Width < physicalPage.Height && width > height)
+            (width, height) = (height, width);
+
+        return new RectangleF(
+            physicalPage.X + (physicalPage.Width - width) / 2,
+            physicalPage.Y + (physicalPage.Height - height) / 2,
+            width,
+            height);
+    }
+
+    internal static RectangleF GetDestination(
+        int width, int height, RectangleF physicalPage, RectangleF printableArea, string scaling)
+    {
+        return scaling.ToLowerInvariant() switch
+        {
+            "fit" or "auto-fit" => FitPreservingAspect(width, height, printableArea),
+            "fill" => FillPreservingAspect(width, height, physicalPage),
+            _ => physicalPage,
+        };
     }
 
     private static RectangleF FitPreservingAspect(int w, int h, RectangleF area)
@@ -222,5 +353,14 @@ public static class SpoolPrinter
         float dw = w * scale, dh = h * scale;
         float x = area.X + (area.Width - dw) / 2, y = area.Y + (area.Height - dh) / 2;
         return new RectangleF(x, y, dw, dh);
+    }
+
+    private static RectangleF FillPreservingAspect(int w, int h, RectangleF area)
+    {
+        if (w <= 0 || h <= 0) return area;
+        var scale = Math.Max(area.Width / w, area.Height / h);
+        var dw = w * scale;
+        var dh = h * scale;
+        return new RectangleF(area.X + (area.Width - dw) / 2, area.Y + (area.Height - dh) / 2, dw, dh);
     }
 }

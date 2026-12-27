@@ -4,6 +4,7 @@
 dist/
 artifacts/
 publish/
+.wix-tools/
 
 # Test and coverage outputs
 TestResults/

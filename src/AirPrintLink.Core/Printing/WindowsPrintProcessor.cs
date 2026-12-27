@@ -57,11 +57,11 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
     {
         var head = await ReadHeadAsync(documentPath, ct);
         var copyPlan = SpoolPrinter.PlanCopies(printer.Name, job.Copies);
-        var options = CreateOptions(copyPlan.DriverCopies, printer, documentPath);
+        var options = CreateOptions(copyPlan.DriverCopies, job, printer, documentPath);
         if (copyPlan.SoftwarePasses > 1)
         {
             _log?.LogInformation(
-                "[spool] printer reports insufficient hardware copy support; replaying document {Copies} times",
+                "[spool] replaying the complete document {Copies} times for reliable collated copies",
                 copyPlan.SoftwarePasses);
         }
 
@@ -94,6 +94,7 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
                 printer,
                 options,
                 () => UrfDecoder.DecodePages(documentPath, ct),
+                job.PageRanges,
                 copyPlan.SoftwarePasses,
                 progress,
                 ct);
@@ -111,6 +112,7 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
                 printer,
                 options,
                 () => PwgRasterDecoder.DecodePages(documentPath, ct),
+                job.PageRanges,
                 copyPlan.SoftwarePasses,
                 progress,
                 ct);
@@ -126,6 +128,7 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
                 printer,
                 options,
                 () => ImageDecoder.DecodePages(documentPath, ct),
+                job.PageRanges,
                 copyPlan.SoftwarePasses,
                 progress,
                 ct);
@@ -140,6 +143,7 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
         PrinterShare printer,
         PrintOptions options,
         Func<IEnumerable<Bitmap>> pageSource,
+        IReadOnlyList<PrintPageRange> pageRanges,
         int softwarePasses,
         Action<PrintJobInfo> progress,
         CancellationToken ct)
@@ -151,7 +155,7 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
             var pages = await Task.Run(
                 () => SpoolPrinter.PrintOwnedPages(
                     printer.Name,
-                    pageSource(),
+                    SelectPages(pageSource(), pageRanges),
                     options,
                     _ => ct.ThrowIfCancellationRequested()),
                 ct);
@@ -171,7 +175,28 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
         }
     }
 
-    private PrintOptions CreateOptions(int driverCopies, PrinterShare printer, string documentPath)
+    private static IEnumerable<Bitmap> SelectPages(
+        IEnumerable<Bitmap> pages, IReadOnlyList<PrintPageRange> ranges)
+    {
+        var pageNumber = 0;
+        foreach (var page in pages)
+        {
+            pageNumber++;
+            if (IsSelected(pageNumber, ranges))
+                yield return page;
+            else
+                page.Dispose();
+        }
+    }
+
+    internal static bool IsSelected(int oneBasedPage, IReadOnlyList<PrintPageRange> ranges) =>
+        ranges.Count == 0 || ranges.Any(r => oneBasedPage >= r.First && oneBasedPage <= r.Last);
+
+    internal static int SelectedPageCount(int total, IReadOnlyList<PrintPageRange> ranges) =>
+        Enumerable.Range(1, total).Count(page => IsSelected(page, ranges));
+
+    private PrintOptions CreateOptions(
+        int driverCopies, PrintJobInfo job, PrinterShare printer, string documentPath)
     {
         var options = new PrintOptions
         {
@@ -179,6 +204,12 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
             Color = printer is { Color: true, ColorCapable: true },
             Duplex = printer is { Duplex: true, DuplexCapable: true },
             Dpi = _settings.Dpi,
+            MediaName = job.Media,
+            MediaWidth = job.MediaWidth,
+            MediaHeight = job.MediaHeight,
+            Scaling = job.PrintScaling,
+            OrientationRequested = job.OrientationRequested,
+            MediaSpecified = job.MediaSpecified,
         };
 
         // "Microsoft Print to PDF" needs an explicit target file — without one the driver opens an
@@ -287,7 +318,13 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
         {
             await PdfRenderer.RenderAsync(documentPath, _settings.Dpi, async (i, total, bmp) =>
             {
-                pageCount.TrySetResult(total);
+                var selectedTotal = SelectedPageCount(total, job.PageRanges);
+                pageCount.TrySetResult(selectedTotal);
+                if (!IsSelected(i + 1, job.PageRanges))
+                {
+                    bmp.Dispose();
+                    return;
+                }
                 var transferred = false;
                 try
                 {
@@ -305,7 +342,7 @@ public sealed class WindowsPrintProcessor : IPrintProcessor
                         bmp.Dispose();
                 }
 
-                job.Pages = total;
+                job.Pages = selectedTotal;
                 var passProgress = total > 0 ? (i + 1) * 80.0 / total : 0;
                 job.Progress = (int)((pass * 100.0 + passProgress) / passCount);
                 progress(job);

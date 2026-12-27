@@ -46,11 +46,16 @@ mDNS reliability:
 
 Copies and collation:
 
-- IPP `copies` is parsed for `Print-Job` and `Create-Job` / `Send-Document`, normalized to `1..99`,
-  stored in `PrintJobInfo`, and returned in job responses.
-- `SpoolPrinter` uses native driver copies with collation when supported. If the driver reports a
-  lower `MaximumCopies`, it replays the document as complete software-collated copy passes.
-- AirPrint TXT now advertises `Copies=T` and `Collate=T`.
+- IPP `copies` is parsed for `Print-Job` and `Create-Job` (with `Send-Document` as a fallback when
+  `Create-Job` omitted it), normalized to `1..99`, stored in `PrintJobInfo`, and returned in job responses.
+- `SpoolPrinter.PlanCopies` fixes driver copies at 1 and replays the document as complete
+  software-collated copy passes, so shared/legacy drivers that ignore `dmCopies` cannot drop or
+  multiply copies.
+- Printer capabilities advertise `multiple-document-handling-supported` with
+  `separate-documents-collated-copies`, `separate-documents-uncollated-copies`, and `single-document`
+  (default collated). CUPS `ipp` backend clients (macOS AirPrint, Linux) reset `copies` to 1 and
+  omit the attribute when the collated/uncollated value they need is missing.
+- AirPrint TXT advertises `Copies=T` and `Collate=T`.
 - Cancelling a job interrupts waits, rendering, and software copy passes between pages.
 
 Memory and resource bounds:
